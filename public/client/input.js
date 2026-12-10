@@ -2,7 +2,8 @@
  * input.js: turns keyboards, mouse and controllers (pads.js) into input frames.
  *
  * A "device" is one player's worth of controls. Up to four keyboard layouts and
- * four controllers can be active at once, all on the same machine.
+ * four controllers can be active at once, all on the same machine, plus the
+ * on-screen controls of a phone or tablet ('touch', see touch.js).
  */
 (function (NR) {
   'use strict';
@@ -16,7 +17,7 @@
     ijkl:   { left: 'KeyJ', right: 'KeyL', up: 'KeyI', down: 'KeyK', attack: 'KeyO', grab: 'KeyP', limp: 'KeyU' },
     numpad: { left: 'Numpad4', right: 'Numpad6', up: 'Numpad8', down: 'Numpad5', attack: 'Numpad7', grab: 'Numpad9', limp: 'Numpad0' }
   };
-  const LABELS = { wasd: 'WASD', arrows: 'Arrow keys', ijkl: 'IJKL', numpad: 'Numpad', pad0: 'Controller 1', pad1: 'Controller 2', pad2: 'Controller 3', pad3: 'Controller 4' };
+  const LABELS = { wasd: 'WASD', arrows: 'Arrow keys', ijkl: 'IJKL', numpad: 'Numpad', pad0: 'Controller 1', pad1: 'Controller 2', pad2: 'Controller 3', pad3: 'Controller 4', touch: 'Touch screen' };
 
   const down = new Set();   // keys held right now
   const tapped = new Set(); // keys pressed since the last tick, so quick taps are never lost
@@ -64,6 +65,7 @@
    */
   function read(device, aimFrom) {
     if (device.startsWith('pad')) return NR.pads.read(device);
+    if (device === 'touch') return NR.touch.read();
     const b = binds[device], on = (a) => down.has(b[a]) || tapped.has(b[a]);
     let m = (on('left') ? BTN.L : 0) | (on('right') ? BTN.R : 0) | (on('up') ? BTN.U : 0) | (on('down') ? BTN.D : 0)
       | (on('attack') ? BTN.ATK : 0) | (on('grab') ? BTN.GRAB : 0) | (on('limp') ? BTN.LIMP : 0);
@@ -80,19 +82,23 @@
    * Online there is one player per computer, so any device may drive them. A
    * controller stays in charge once touched, until a key or mouse button is
    * pressed, so that letting go of the sticks does not hand aiming to the mouse.
+   * The on-screen touch controls work the same way.
    */
   function readAny(aimFrom) {
+    const touch = NR.touch;
+    if (touch && touch.active()) { usingPad = null; return touch.read(); }
     const busy = NR.pads.list().filter((p) => NR.pads.active(p.pad)).map((p) => p.device);
-    if (busy.length && !busy.includes(usingPad)) usingPad = busy[0];
+    if (busy.length && !busy.includes(usingPad)) { usingPad = busy[0]; if (touch) touch.inUse = false; }
     if (usingPad && !NR.pads.get(usingPad)) usingPad = null;
     if (usingPad) return NR.pads.read(usingPad);
+    if (touch && touch.inUse) return touch.read();
     const arrows = read('arrows');
     if (arrows.m & ~BTN.ASSIST) return arrows;
     return read('wasd', aimFrom);
   }
 
   /** Call once per simulation tick, after all devices were read. */
-  function endTick() { tapped.clear(); mouse.tapL = mouse.tapR = false; }
+  function endTick() { tapped.clear(); mouse.tapL = mouse.tapR = false; if (NR.touch) NR.touch.endTick(); }
 
   /** Keyboard layouts whose attack key went down since last asked; used to join a local game. */
   function joinPresses() {

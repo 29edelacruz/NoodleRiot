@@ -67,8 +67,11 @@
       btn(['Settings', h('small', {}, 'Themes, controllers, keys, sound')], () => ui.show('settings'), ''),
       btn(['How to play', h('small', {}, 'Moves, weapons, stages')], () => ui.show('help'), ''));
     ui.animateLogo(logo);
-    return h('section', { class: 'screen', style: { '--w': '520px' } }, logo, menu,
-      h('p', { class: 'foot' }, 'Fullscreen: F11. Esc pauses.'));
+    const touch = NR.touch.wanted();
+    const full = touch && NR.touch.canFullscreen() ? btn(document.fullscreenElement ? 'Leave full screen' : 'Full screen', () => { NR.touch.toggleFullscreen(); setTimeout(() => ui.current === 'main' && ui.refresh(), 300); }, 'btn small') : null;
+    return h('section', { class: 'screen mainmenu', style: { '--w': '520px' } }, logo, menu,
+      touch ? h('p', { class: 'foot row' }, full, h('span', {}, 'In a fight, the ❚❚ button pauses.'))
+        : h('p', { class: 'foot' }, 'Fullscreen: F11. Esc pauses.'));
   };
 
   /** A button for something hard to take back: it only acts on a second press. */
@@ -90,6 +93,7 @@
       return h('div', { class: 'slot empty', style },
         h('div', { class: 'grow' }),
         o.emptyHint ? h('div', { class: 'hint' }, o.emptyHint) : null,
+        o.touchJoin ? btn('+ Touch', () => o.touchJoin(i), 'btn small', { title: 'Play here with the on-screen controls' }) : null,
         o.canEdit ? btn('+ Bot', () => o.setBot(i, 'normal'), 'btn small') : null);
     }
     const kids = [portrait(skin), h('div', { class: 'name' }, s.name)];
@@ -151,10 +155,13 @@
     const L = NR.app.localSetup, skins = NR.app.localSkins();
     const keyHint = (d) => `${NR.input.deviceLabel(d)}: ${NR.input.keyName(NR.input.binds[d].attack)}`;
     const free = NR.input.KEYBOARDS.filter((d) => !L.slots.some((s) => s && s.device === d));
+    const touch = NR.touch.available(), touchFree = touch && !L.slots.some((s) => s && s.device === 'touch');
     const cards = L.slots.map((s, i) => {
       if (!s) return slotCard(i, null, {
         canEdit: true, setBot: (j, skill) => { L.slots[j] = { bot: skill }; ui.show('local'); },
-        emptyHint: h('span', {}, 'Press attack to join', h('br'), free.slice(0, 2).map(keyHint).join(' · ') || '', h('br'), `or ${NR.pads.buttonName(0)} on a controller`)
+        touchJoin: touchFree ? (j) => { L.slots[j] = { device: 'touch' }; NR.audio.play('pickup'); ui.show('local'); } : null,
+        emptyHint: NR.touch.wanted() ? h('span', {}, touchFree ? 'Play here by touch,' : 'Join by pressing', h('br'), `${touchFree ? 'or press ' : ''}${NR.pads.buttonName(0)} on a controller`)
+          : h('span', {}, 'Press attack to join', h('br'), free.slice(0, 2).map(keyHint).join(' · ') || '', h('br'), `or ${NR.pads.buttonName(0)} on a controller`)
       });
       if (s.bot) return slotCard(i, { bot: s.bot, slot: i, skin: skins[i], name: NR.LOOKS[i].name }, { canEdit: true, setBot: (j, skill) => { L.slots[j] = skill ? { bot: skill } : null; ui.show('local'); } });
       const wasd = s.device === 'wasd';
@@ -170,7 +177,7 @@
     return h('section', { class: 'screen wide' },
       back('main'),
       h('h2', {}, 'Local brawl'),
-      h('p', {}, 'Each player presses their attack key, or a button on their controller, to join. Fill gaps with bots, or play against bots alone.'),
+      h('p', {}, (touch ? 'One player can use the on-screen touch controls. Others press their attack key, or a button on their controller, to join. ' : 'Each player presses their attack key, or a button on their controller, to join. ') + 'Fill gaps with bots, or play against bots alone.'),
       sizePicker(L.slots.length, (n) => { L.slots = NR.resizeSlots(L.slots, n); ui.show('local'); }, true, people),
       slotGrid(cards),
       h('h3', {}, 'Stage'),
@@ -280,7 +287,7 @@
   S.join = (opts = {}) => {
     const name = nameField();
     const served = NR.app.servedBy && !NR.app.servedBy.host;
-    const addr = h('input', { type: 'text', value: served ? location.host : NR.settings.lastAddr || '', placeholder: '192.168.1.20:3000', spellcheck: 'false',
+    const addr = h('input', { type: 'text', value: served ? location.host : NR.settings.lastAddr || '', placeholder: '192.168.1.20:3000', spellcheck: 'false', inputmode: 'url', autocapitalize: 'off', autocorrect: 'off', autocomplete: 'off', enterkeyhint: 'go',
       onkeydown: (e) => { if (e.key === 'Enter') go(); } });
     const status = h('div', {});
     const go = () => {
@@ -366,6 +373,7 @@
     toggle('Damage numbers', 'numbers'),
     toggle('Show frame rate and ping', 'fps'),
     h('div', { class: 'set' }, h('span', {}, 'Theme'), btn(themeName(), () => ui.show('themes', opts))),
+    h('div', { class: 'set' }, h('span', {}, 'Touch controls'), btn(NR.touch.MODES[NR.settings.touch], () => ui.show('touch', opts))),
     h('div', { class: 'set' }, h('span', {}, 'Controllers'), btn('Set up', () => ui.show('pads', opts))),
     h('div', { class: 'set' }, h('span', {}, 'Keyboard'), btn('Change keys', () => ui.show('controls', opts))));
 
@@ -447,6 +455,26 @@
           h('p', { style: { marginTop: '14px' } }, 'Very dark body colours are lightened, so nobody can hide in the shadows.'))));
   };
 
+  // ---- touch controls
+
+  S.touch = (opts = {}) => {
+    const st = NR.settings;
+    const mode = (m) => sound(() => { st.touch = m; NR.saveSettings(); ui.refresh(); });
+    return h('section', { class: opts.inGame ? 'screen center' : 'screen', style: { '--w': 'min(640px, 100vw)', width: opts.inGame ? 'min(600px, 94vw)' : null } },
+      back('settings', opts), h('h2', {}, 'Touch controls'),
+      h('p', {}, 'On-screen controls for phones and tablets. Automatic shows them when the screen is the main way to play.'),
+      h('div', { class: 'set' }, h('span', {}, 'Show them'), h('div', { class: 'chips' }, Object.entries(NR.touch.MODES).map(([m, label]) => h('button', { class: 'chip' + (st.touch === m ? ' on' : ''), 'aria-pressed': String(st.touch === m), onclick: mode(m) }, label)))),
+      h('div', { class: 'set' }, h('span', {}, 'Button size'), h('input', { type: 'range', min: 0.7, max: 1.5, step: 0.05, value: st.touchSize, 'aria-label': 'Button size',
+        oninput: (e) => { st.touchSize = Number(e.target.value); NR.saveSettings(); NR.touch.applySettings(); } })),
+      typeof navigator.vibrate === 'function' ? toggle('Vibrate on hits', 'rumble') : null,
+      h('h3', {}, 'How they work'),
+      h('dl', { class: 'moves' },
+        h('dt', {}, 'Left thumb'), h('dd', {}, 'Put it down anywhere on the left and drag: move, and aim the way you push. Pull down to drop through platforms or fall faster.'),
+        h('dt', {}, 'Right thumb'), h('dd', {}, 'Attack, Jump, Grab and Limp. Slide between them without lifting.'),
+        h('dt', {}, 'Pause'), h('dd', {}, 'The ❚❚ button at the top left.')),
+      NR.touch.canFullscreen() ? h('div', { class: 'row', style: { marginTop: '18px' } }, btn(document.fullscreenElement ? 'Leave full screen' : 'Full screen', () => { NR.touch.toggleFullscreen(); setTimeout(() => ui.current === 'touch' && ui.refresh(), 300); })) : null);
+  };
+
   // ---- controllers
 
   S.pads = (opts = {}) => {
@@ -526,7 +554,8 @@
       h('dt', {}, 'Attack'), h('dd', {}, 'Punch (the third punch in a row hits hard), swing or fire what you hold. An empty gun gets thrown.'),
       h('dt', {}, 'Grab'), h('dd', {}, 'Pick up a weapon. Holding one: throw it. Down + grab: drop it. Empty-handed with nothing nearby: kick, which knocks people flat.'),
       h('dt', {}, 'Go limp'), h('dd', {}, `Flop on purpose, and hold to stay down. WASD: ${NR.input.keyName(NR.input.binds.wasd.limp)}. Arrow keys: ${NR.input.keyName(NR.input.binds.arrows.limp)}. Controller: ${NR.pads.bindName('limp')}.`),
-      h('dt', {}, 'Aim'), h('dd', {}, 'Keyboard players aim with the direction keys and snap toward nearby enemies. Mouse and right stick aim freely.')),
+      h('dt', {}, 'Aim'), h('dd', {}, 'Keyboard players aim with the direction keys and snap toward nearby enemies. Mouse and right stick aim freely.'),
+      NR.touch.available() ? [h('dt', {}, 'Touch'), h('dd', {}, 'Drag anywhere on the left to move and aim; the buttons on the right attack, jump, grab and go limp. ❚❚ pauses.')] : null),
     h('h3', {}, 'Tips'),
     h('dl', { class: 'moves' },
       h('dt', {}, 'Hurt = light'), h('dd', {}, 'The less health you have, the further hits send you.'),
@@ -585,6 +614,8 @@
     if (ui.stopListening) ui.stopListening();
     if (ui.logoTimer) cancelAnimationFrame(ui.logoTimer);
     root.replaceChildren(S[name](args || undefined));
+    document.body.classList.add('inmenu'); // hides the touch controls
+    if (!redraw && NR.touch) NR.touch.reset();
     if (redraw) root.firstChild.classList.add('still'); // only slide in when first opened
     root.firstChild.scrollTop = scroll;
     const all = [...root.querySelectorAll('button, input')];
@@ -595,7 +626,7 @@
   /** Redraw the current screen, e.g. after a setting changed. */
   ui.refresh = () => ui.show(ui.current, ui.args, true);
 
-  ui.hide = () => { ui.current = ui.args = ui.capture = null; root.replaceChildren(); if (ui.logoTimer) cancelAnimationFrame(ui.logoTimer); };
+  ui.hide = () => { ui.current = ui.args = ui.capture = null; root.replaceChildren(); document.body.classList.remove('inmenu'); if (ui.logoTimer) cancelAnimationFrame(ui.logoTimer); };
 
   ui.focusFirst = () => {
     // Do not pop up on-screen keyboards or steal typing; focus the first real choice.

@@ -2,7 +2,7 @@
 @font-face { font-family: 'Barlow Semi Condensed'; font-weight: 500; src: url(fonts/barlow-semi-condensed-latin-500-normal.woff2) format('woff2'); font-display: swap; }
 @font-face { font-family: 'Barlow Semi Condensed'; font-weight: 700; src: url(fonts/barlow-semi-condensed-latin-700-normal.woff2) format('woff2'); font-display: swap; }
 
-:root {
+:root { --ts: 1;
   --ink: #140f1c; --ink-2: #221a2d; --ink-3: #352a44; --line: #4a3e5a;
   --paper: #fffaf0; --dim: #b8aec6; --yellow: #ffc21a; --red: #ff4b3e;
   --ink-1: #1c1526; --on: #140f1c; --link: #ffc21a; --edge: #0b0810; --go-edge: #b5850a; --go-hover: #ffd457; /* client/themes.js sets all of these */
@@ -178,3 +178,110 @@ table.results td:first-child span { display: inline-block; width: 12px; height: 
 #stats { position: fixed; right: 10px; bottom: 8px; font: 700 14px var(--body); color: #fffaf0; text-shadow: 0 1px 2px #000; pointer-events: none; }
 .hidden { display: none !important; }
 @media (prefers-reduced-motion: reduce) { .screen, .screen.center { animation: none; } }
+
+/* ---- phones and tablets ---- */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overscroll-behavior: none; }
+/* No double-tap zoom on buttons; scrolling and pinching still work in the menus. */
+* { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.screen { overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+  padding-left: max(52px, env(safe-area-inset-left)); }
+#ui img, #ui canvas { -webkit-touch-callout: none; -webkit-user-drag: none; user-select: none; }
+body.playing { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+body.playing #game { touch-action: none; }
+@media (max-width: 900px) { .screen { padding: max(28px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(28px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left)); } }
+
+/* Short screens, like a phone held sideways: tighter menus. */
+@media (max-height: 560px) {
+  .screen { padding-top: max(18px, env(safe-area-inset-top)); padding-bottom: 18px; }
+  .screen.center { padding: 20px 24px; max-height: 96vh; }
+  .logo { width: auto; max-width: 100%; max-height: 34vh; margin: -4px 0 12px -4px; }
+  .menu button { font-size: 24px; padding-top: 4px; padding-bottom: 4px; }
+  .menu button small { font-size: 14px; }
+  h2 { font-size: 34px; }
+  h3 { margin: 16px 0 8px; }
+  .back { margin-bottom: 10px; }
+  .foot { margin-top: 16px; }
+  .slot { min-height: 150px; }
+  .model { width: 200px; height: 246px; }
+  .dresser { grid-template-columns: 200px 1fr; gap: 20px; }
+  .start { bottom: -18px; margin-bottom: -18px; padding: 10px 0 12px; }
+}
+@media (max-width: 560px) {
+  h2 { font-size: 36px; }
+  .stages { grid-template-columns: repeat(2, 1fr); }
+  .themes { grid-template-columns: repeat(2, 1fr); }
+  .room { grid-template-columns: 1fr; }
+  .room .row { grid-column: 1; grid-row: auto; margin-top: 6px; }
+  .set { gap: 12px; }
+  .set .chips { justify-content: flex-end; }
+  input[type=range] { width: 160px; }
+  .addr code { font-size: 17px; overflow-wrap: anywhere; }
+  dl.moves { grid-template-columns: 1fr; gap: 2px; }
+  dl.moves dd { margin-bottom: 8px; }
+  .screen.center { padding: 26px 20px; }
+  table.keys { font-size: 14px; display: block; overflow-x: auto; }
+}
+.foot.row { gap: 10px 14px; }
+/* A phone held sideways: logo on the left, menu on the right. */
+@media (max-height: 560px) and (min-width: 600px) and (max-width: 900px) {
+  .mainmenu { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto 1fr; gap: 0 28px; align-content: center; }
+  .mainmenu .logo { grid-column: 1; grid-row: 1; max-height: none; width: 100%; }
+  .mainmenu .menu { grid-column: 2; grid-row: 1 / 3; align-self: center; }
+  .mainmenu .foot { grid-column: 1; grid-row: 2; align-self: start; }
+}
+@media (max-height: 560px) and (min-width: 600px) {
+  .slots { grid-template-columns: repeat(var(--cols, 4), 1fr); }
+  .slots .slot { min-height: 0; padding: 8px 6px; gap: 2px; }
+  .slots .slot canvas { width: 48px; height: 48px; }
+  .slots .slot .name { font-size: 18px; }
+}
+
+/* Fingers need bigger targets than mouse pointers. */
+@media (pointer: coarse) {
+  .btn.small { padding: 8px 12px 6px; }
+  .chip { padding: 6px 15px; }
+  .slot .x { font-size: 28px; padding: 4px 10px; }
+  .back { padding: 6px 0; }
+  .swatch { width: 36px; height: 36px; }
+  table.keys button { padding: 8px 4px; }
+}
+/* Hover effects stick after a tap on touch screens. */
+@media (hover: none) {
+  .stage:not(:disabled):hover { transform: none; }
+  .btn:hover { background: var(--ink-3); }
+  .btn.go:hover { background: var(--yellow); }
+  .menu button:hover:not(:focus-visible) { color: var(--paper); }
+  .menu button:hover:not(:focus-visible) small { color: var(--dim); }
+  .menu button:hover:not(:focus-visible)::before { transform: skewX(-10deg) scaleX(0); }
+}
+
+/* ---- on-screen touch controls (client/touch.js) ---- */
+#touch, #touch-pause, #rotate { display: none; }
+body.playing.touchplay:not(.inmenu) #touch { display: block; }
+body.playing.touchpause:not(.inmenu) #touch-pause { display: flex; }
+#touch { position: fixed; inset: 0; z-index: 4; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#touch .tstick { position: absolute; left: calc(env(safe-area-inset-left) + 112px * var(--ts)); top: calc(100% - env(safe-area-inset-bottom) - 104px * var(--ts));
+  width: calc(116px * var(--ts)); height: calc(116px * var(--ts)); margin: calc(-58px * var(--ts)) 0 0 calc(-58px * var(--ts));
+  border-radius: 50%; border: 3px solid rgba(255, 250, 240, .28); background: rgba(20, 15, 28, .22); opacity: .6; transition: opacity .12s; pointer-events: none; }
+#touch .tstick.on { opacity: 1; transition: none; }
+#touch .tknob { position: absolute; left: 50%; top: 50%; width: calc(54px * var(--ts)); height: calc(54px * var(--ts)); margin: calc(-27px * var(--ts)) 0 0 calc(-27px * var(--ts));
+  border-radius: 50%; background: rgba(255, 250, 240, .5); box-shadow: 0 2px 6px rgba(0, 0, 0, .35); }
+#touch .tstick.on .tknob { background: var(--yellow); }
+#touch .tbtn { position: absolute; display: grid; place-items: center; border-radius: 50%; pointer-events: none;
+  width: calc(var(--s) * var(--ts)); height: calc(var(--s) * var(--ts));
+  right: calc(env(safe-area-inset-right) + var(--r) * var(--ts)); bottom: calc(env(safe-area-inset-bottom) + var(--b) * var(--ts));
+  background: rgba(20, 15, 28, .42); border: 3px solid rgba(255, 250, 240, .4); color: rgba(255, 250, 240, .85);
+  font: calc(13px * var(--ts)) / 1 var(--display); letter-spacing: .02em; text-transform: uppercase; text-shadow: 0 1px 2px rgba(0, 0, 0, .6); }
+#touch .tbtn.on { background: var(--yellow); border-color: var(--yellow); color: var(--on); text-shadow: none; transform: scale(.94); }
+#touch .t-attack { --s: 92px; --r: 24px; --b: 30px; font-size: calc(15px * var(--ts)); border-color: var(--yellow); }
+#touch .t-jump { --s: 78px; --r: 132px; --b: 18px; }
+#touch .t-grab { --s: 66px; --r: 34px; --b: 136px; }
+#touch .t-limp { --s: 50px; --r: 125px; --b: 125px; font-size: calc(11px * var(--ts)); opacity: .8; }
+#touch-pause { position: fixed; z-index: 5; left: calc(env(safe-area-inset-left) + 12px); top: calc(env(safe-area-inset-top) + clamp(40px, 5.625vw, 97px) + 8px);
+  width: 46px; height: 46px; align-items: center; justify-content: center; gap: 6px; padding: 0; cursor: pointer;
+  border-radius: 50%; border: 2px solid rgba(255, 250, 240, .4); background: rgba(20, 15, 28, .5); touch-action: manipulation; }
+#touch-pause i { display: block; width: 5px; height: 16px; border-radius: 1px; background: var(--paper); }
+#rotate { position: fixed; z-index: 4; left: 50%; top: 46%; transform: translate(-50%, -50%); max-width: 80vw; text-align: center; pointer-events: none;
+  background: rgba(20, 15, 28, .82); color: var(--paper); font-weight: 700; padding: 10px 18px; border-radius: 3px; }
+@media (orientation: portrait) and (max-width: 760px) { body.playing.touchpause:not(.inmenu) #rotate { display: block; animation: fadeout 1s 5s forwards; } }
+@keyframes fadeout { to { opacity: 0; } }

@@ -10,16 +10,19 @@
   const { C, ui } = NR;
 
   // ---- settings, kept in localStorage
-  const DEFAULTS = { volume: 0.7, shake: true, numbers: true, fps: false, name: '', lastAddr: '', rumble: true, deadzone: 0.2, theme: 'broth', customTheme: null, skins: [], lobbyName: '', lobbySize: 4 };
+  const DEFAULTS = { volume: 0.7, shake: true, numbers: true, fps: false, name: '', lastAddr: '', rumble: true, deadzone: 0.2, theme: 'broth', customTheme: null, skins: [], lobbyName: '', lobbySize: 4, touch: 'auto', touchSize: 1 };
   NR.settings = Object.assign({}, DEFAULTS);
   try { Object.assign(NR.settings, JSON.parse(localStorage.getItem('nr-settings') || '{}')); } catch (e) { /* defaults */ }
   // One skin per local player; null means the slot's default. Player 1's is also worn online.
   NR.settings.skins = NR.LOOKS.map((_, i) => { const s = (NR.settings.skins || [])[i]; return s ? NR.cleanSkin(s, i) : null; });
   NR.settings.lobbySize = NR.cleanSize(NR.settings.lobbySize);
   NR.settings.deadzone = NR.clamp(Number(NR.settings.deadzone) || 0.2, 0.05, 0.6);
+  if (!Object.hasOwn(NR.touch.MODES, NR.settings.touch)) NR.settings.touch = 'auto';
+  NR.settings.touchSize = NR.clamp(Number(NR.settings.touchSize) || 1, 0.7, 1.5);
   NR.saveSettings = () => { try { localStorage.setItem('nr-settings', JSON.stringify(NR.settings)); } catch (e) { /* ignore */ } };
 
   NR.applyTheme();
+  NR.touch.applySettings();
 
   const renderer = new NR.Renderer(document.getElementById('game'));
   const statsEl = document.getElementById('stats');
@@ -28,7 +31,7 @@
     mode: 'menu', game: null, attract: null, servedBy: null, shareText: '',
     // online: the connection, whether this is the server's own PC, the list of lobbies, and the one we are in
     conn: null, owner: false, rooms: [], inLobby: false, creating: false, lobby: null,
-    localSetup: { slots: [{ device: 'wasd', mouse: true }, { bot: 'normal' }, null, null], stage: 'random', rules: { mode: 'rounds', target: 3 } }
+    localSetup: { slots: [NR.touch.wanted() ? { device: 'touch' } : { device: 'wasd', mouse: true }, { bot: 'normal' }, null, null], stage: 'random', rules: { mode: 'rounds', target: 3 } }
   };
 
   /** Screen position of a fighter's shoulder, for mouse aiming. */
@@ -107,6 +110,10 @@
     NR.input.playing = on;
     if (on) NR.pads.mute(); // the button that chose "Fight!" should not also jump
     document.body.classList.toggle('playing', on);
+    // On-screen controls for whoever plays by touch; a pause button for any touch screen.
+    const g = app.game;
+    const controls = on && !!g && (app.mode === 'local' ? g.roster.some((r) => r.device === 'touch') : g.me !== null && NR.touch.wanted());
+    NR.touch.show(controls, on && (controls || NR.touch.available()));
   }
 
   // ------------------------------------------------------------------ online
@@ -252,7 +259,7 @@
 
   /** The controller a fighter is played with, for rumble. */
   const padOf = (id) => {
-    if (app.mode === 'online') return id === app.game.me ? NR.input.usingPad : null;
+    if (app.mode === 'online') return id === app.game.me ? NR.input.usingPad || (NR.touch.inUse ? 'touch' : null) : null;
     const r = app.game.roster.find((q) => q.id === id);
     return r && !r.bot ? r.device : null;
   };
@@ -282,7 +289,12 @@
     if (dirs[e.code]) { e.preventDefault(); ui.nav(...dirs[e.code]); }
   });
   addEventListener('pointerdown', () => { NR.audio.start(); document.body.classList.remove('pad'); });
+  // Phones only let sound start when a finger lifts.
+  addEventListener('pointerup', () => NR.audio.start());
+  addEventListener('touchend', () => NR.audio.start());
   addEventListener('blur', () => { if (app.mode === 'local' && app.game && !ui.current) app.pause(); });
+  // Switching apps on a phone does not always blur the page.
+  document.addEventListener('visibilitychange', () => { if (document.hidden && app.mode === 'local' && app.game && !ui.current) app.pause(); });
 
   const root = document.getElementById('ui');
 

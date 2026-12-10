@@ -137,6 +137,7 @@
 
   /** Shake a pad. `strong` and `weak` are 0..1. */
   function rumble(device, strong, weak, ms) {
+    if (device === 'touch') return NR.touch.vibrate(strong, ms); // phones buzz instead
     if (!NR.settings.rumble || !device || !device.startsWith('pad')) return false;
     const p = get(device), v = p && p.vibrationActuator;
     if (!v || !v.playEffect) return false;

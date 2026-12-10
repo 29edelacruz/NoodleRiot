@@ -20,6 +20,11 @@ Open **`public/index.html`** in Chrome, Edge or Firefox, choose **Local brawl**,
 
 Every key can be changed in **Settings → Keyboard**. The WASD player can also aim with the mouse (toggle on their slot). `Esc` pauses.
 
+### Phones and tablets
+On a touch screen, player 1 starts on **on-screen controls** (or tap **+ Touch** on an empty slot). Put your left thumb down anywhere on the left half and drag to move and aim (pull down to drop through platforms); the right side has **Attack**, **Jump**, **Grab** and **Limp**, and a thumb can slide between them. The **❚❚** button pauses. Hold the device sideways for the biggest view; **Full screen** on the main menu hides the browser bars where the browser allows it.
+
+**Settings → Touch controls** sets when they show (automatically on touch screens, always, or never), their size, and vibration on hits. Phones work online too: open the server's address in the phone's browser.
+
 > Many keyboards cannot register lots of keys held at once ("ghosting"). If a move drops out with four people on one keyboard, use controllers or spread players across keyboards.
 
 ### Controllers
@@ -142,6 +147,7 @@ public/
   client/            browser only
     themes.js        menu, HUD and arena colours
     pads.js          controllers: buttons, rebinding, dead zones, rumble
+    touch.js         on-screen controls for phones and tablets
     input.js         keyboards and mouse, rebinding
     rig.js           the verlet stick figure hung on each physics capsule
     art.js           every drawing: stages, weapons, fighters, logo
