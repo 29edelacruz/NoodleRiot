@@ -11,7 +11,7 @@ globalThis.NR = globalThis.NR || {};
 (function (NR) {
   'use strict';
 
-  NR.PROTOCOL = 4; // bump when the network message format changes
+  NR.PROTOCOL = 5; // bump when the network message format changes
 
   NR.C = {
     TICK: 60,              // simulation steps per second

@@ -10,7 +10,7 @@
   const { C, ui } = NR;
 
   // ---- settings, kept in localStorage
-  const DEFAULTS = { volume: 0.7, shake: true, numbers: true, fps: false, name: '', lastAddr: '', rumble: true, deadzone: 0.2, theme: 'broth', customTheme: null, skins: [], lobbyName: '', lobbySize: 4, touch: 'auto', touchSize: 1 };
+  const DEFAULTS = { volume: 0.7, shake: true, numbers: true, fps: false, name: '', lastAddr: '', rumble: true, deadzone: 0.2, theme: 'broth', customTheme: null, skins: [], lobbyName: '', lobbySize: 4, touch: 'auto', touchSize: 1, ownerKey: '' };
   NR.settings = Object.assign({}, DEFAULTS);
   try { Object.assign(NR.settings, JSON.parse(localStorage.getItem('nr-settings') || '{}')); } catch (e) { /* defaults */ }
   // One skin per local player; null means the slot's default. Player 1's is also worn online.
@@ -19,6 +19,17 @@
   NR.settings.deadzone = NR.clamp(Number(NR.settings.deadzone) || 0.2, 0.05, 0.6);
   if (!Object.hasOwn(NR.touch.MODES, NR.settings.touch)) NR.settings.touch = 'auto';
   NR.settings.touchSize = NR.clamp(Number(NR.settings.touchSize) || 1, 0.7, 1.5);
+  /** Is this browser the game's owner's? (See shared/owner.js.) */
+  NR.isOwner = () => NR.isOwnerKey(NR.settings.ownerKey);
+
+  /** A random id for this browser, so a ban sticks to it as well as to its address. */
+  NR.clientId = (() => {
+    try {
+      let id = localStorage.getItem('nr-id');
+      if (!id || !/^[\w-]{8,64}$/.test(id)) { id = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join(''); localStorage.setItem('nr-id', id); }
+      return id;
+    } catch (e) { return undefined; }
+  })();
   NR.saveSettings = () => { try { localStorage.setItem('nr-settings', JSON.stringify(NR.settings)); } catch (e) { /* ignore */ } };
 
   NR.applyTheme();
@@ -31,6 +42,8 @@
     mode: 'menu', game: null, attract: null, servedBy: null, shareText: '',
     // online: the connection, whether this is the server's own PC, the list of lobbies, and the one we are in
     conn: null, owner: false, rooms: [], inLobby: false, creating: false, lobby: null,
+    // the game's owner: admin on the server we are connected to, what the admin panel shows, and cheats
+    admin: false, adminData: null, cheats: 0,
     localSetup: { slots: [NR.touch.wanted() ? { device: 'touch' } : { device: 'wasd', mouse: true }, { bot: 'normal' }, null, null], stage: 'random', rules: { mode: 'rounds', target: 3 } }
   };
 
@@ -76,10 +89,42 @@
       onRound: () => renderer.reset(),
       onEnd: (result) => setTimeout(() => { if (app.game && app.game.match.done === result) ui.show('results', { result, info: app.game.match.info(), online: false }); }, 1400)
     });
+    if (app.cheats && NR.isOwner()) app.game.match.setCheats(app.cheatTarget(), app.cheats);
     renderer.reset();
     ui.hide();
     setPlaying(true);
   };
+
+  // ------------------------------------------------------------------- owner
+
+  /** Who the owner's cheats are for: their own fighter online, the first person locally. */
+  app.cheatTarget = () => {
+    const g = app.game;
+    if (!g || app.mode === 'menu') return null;
+    if (app.mode === 'online') return g.me;
+    const r = g.roster.find((q) => !q.bot);
+    return r ? r.id : null;
+  };
+
+  /** Can the owner's cheats be used right now? */
+  app.canCheat = () => (app.conn ? app.admin : NR.isOwner());
+
+  app.adminSend = (o) => { if (app.conn && app.admin) app.conn.send(Object.assign({ t: 'adm' }, o)); };
+
+  app.setCheats = (bits) => {
+    app.cheats = NR.cleanCheats(bits);
+    if (app.conn && app.admin) app.adminSend({ op: 'cheats', bits: app.cheats });
+    if (app.mode === 'local' && NR.isOwner() && app.cheatTarget() !== null) app.game.match.setCheats(app.cheatTarget(), app.cheats);
+  };
+
+  /** give / heal / smite / skip, in the match being played. */
+  app.ownerAct = (what, target, weapon) => {
+    if (app.mode === 'online') app.adminSend({ op: 'act', what, target, weapon });
+    else if (app.mode === 'local' && NR.isOwner()) app.game.match.ownerAction(what, target, weapon);
+  };
+
+  /** The owner typed their key in while connected: tell the server. */
+  app.signIn = () => { if (app.conn && !app.admin && NR.isOwner()) app.conn.send({ t: 'owner', key: NR.settings.ownerKey }); };
 
   app.pause = () => {
     if (app.mode === 'menu' || ui.current) return;
@@ -138,10 +183,12 @@
     NR.settings.name = (name || '').trim(); NR.saveSettings();
     if (app.conn) app.conn.close();
     app.lobby = null; app.inLobby = false; app.rooms = []; app.creating = !!create;
-    app.shareText = '';
+    app.shareText = ''; app.admin = false; app.adminData = null;
     const conn = app.conn = new NR.Connection(url, NR.settings.name || 'Player', {
       welcome: (d) => {
         app.owner = d.owner;
+        app.admin = !!d.admin;
+        if (app.admin) app.adminSend({ op: 'cheats', bits: app.cheats });
         if (create) conn.send(create);
         app.serverInfo().then((info) => {
           if (!info) return;
@@ -168,7 +215,7 @@
         const before = app.lobby;
         app.lobby = d;
         if (before && before.hostId !== d.hostId && d.hostId === conn.id) ui.toast('You are now the host of this lobby.', 4000);
-        if (app.mode === 'online' || ui.current === 'results' || ui.current === 'skins') return;
+        if (app.mode === 'online' || ui.current === 'results' || ui.current === 'skins' || ui.current === 'admin') return;
         // The server repeats the lobby every second to refresh pings. Rebuilding the
         // screen each time would flicker and swallow clicks, so only do it for real changes.
         if (ui.current === 'lobby' && before && lobbyKey(before) === lobbyKey(d)) ui.updatePings(d);
@@ -185,6 +232,20 @@
         if (ui.current !== 'pause' && !(ui.args && ui.args.inGame)) { ui.hide(); setPlaying(true); }
       },
       snap: (d) => { if (app.game && app.mode === 'online') app.game.onSnap(d); },
+      owner: (d) => {
+        app.admin = !!d.ok;
+        ui.toast(d.ok ? 'Signed in as the owner on this server.' : 'This server does not accept that key.', 4000);
+        if (d.ok) app.adminSend({ op: 'cheats', bits: app.cheats });
+        if (ui.current) ui.refresh();
+      },
+      // The server would not have our name: use the one it gave, so it is not sent again.
+      renamed: (d) => { NR.settings.name = d.name; NR.saveSettings(); ui.toast(d.msg, 7000); },
+      notice: (d) => ui.toast(d.msg, 6000),
+      adm: (d) => {
+        const same = JSON.stringify(app.adminData) === JSON.stringify(d);
+        app.adminData = d; app.cheats = d.cheats;
+        if (ui.current === 'admin' && !same) ui.refresh();
+      },
       end: (d) => {
         if (!app.inLobby) return;
         const game = app.game;
@@ -193,12 +254,12 @@
       },
       closed: (msg) => {
         if (app.conn !== conn) return;
-        app.conn = null; app.lobby = null; app.inLobby = app.creating = false;
+        app.conn = null; app.lobby = null; app.inLobby = app.creating = false; app.admin = false; app.adminData = null;
         app.stopGame();
         app.mode = 'menu'; renderer.reset();
         ui.show('join', { error: msg });
       }
-    }, NR.settings.skins[0]);
+    }, NR.settings.skins[0], { cid: NR.clientId, key: NR.isOwner() ? NR.settings.ownerKey.trim() : undefined });
   };
 
   app.toLobby = () => {
@@ -224,6 +285,7 @@
 
   app.leaveOnline = () => {
     if (app.conn) { const c = app.conn; app.conn = null; c.close(); }
+    app.admin = false; app.adminData = null;
     app.lobby = null; app.inLobby = app.creating = false;
     app.quit();
   };

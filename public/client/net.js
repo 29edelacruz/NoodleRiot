@@ -29,14 +29,16 @@
 
   class Connection {
     /**
-     * @param {object} on  handlers: welcome, rooms, entered, left, lobby, round, snap, end, closed
+     * @param {object} on  handlers: welcome, rooms, entered, left, lobby, round, snap, end, closed,
+     *                     and owner, renamed, notice, adm
      * @param {object} [skin]  the skin to wear; without one the server gives the slot's default
+     * @param {object} [who]  { cid: this browser's id, for bans; key: the owner's key, if this is the owner }
      */
-    constructor(url, name, on, skin = null) {
+    constructor(url, name, on, skin = null, who = {}) {
       this.on = on; this.id = null; this.ping = 0; this.open = false;
       const ws = this.ws = new WebSocket(url);
       this.timer = setTimeout(() => { if (!this.open) this.fail('No answer from that address. Check that the server is running and the port is open.'); }, 8000);
-      ws.onopen = () => this.send({ t: 'hello', v: NR.PROTOCOL, name, skin });
+      ws.onopen = () => this.send({ t: 'hello', v: NR.PROTOCOL, name, skin, cid: who.cid, key: who.key });
       ws.onclose = () => this.fail(this.open ? 'Lost connection to the server.' : 'Could not connect. Check the address and that the server is running.');
       ws.onmessage = (ev) => this.receive(JSON.parse(ev.data));
     }

@@ -39,6 +39,7 @@
       this.stats = {};
       for (const r of roster) this.stats[r.id] = { wins: 0, kos: 0, falls: 0, dealt: 0 };
       this.done = null; // becomes the final result
+      this.cheats = {}; // the owner's cheats, by fighter id; kept from round to round
       this.bag = [];
       this.newRound();
     }
@@ -63,6 +64,25 @@
       this.sim = new NR.Sim({ stage, roster: this.roster, rules: this.rules, seed: Math.floor(this.rand() * 1e9) });
       this.bots = {};
       for (const r of this.roster) if (r.bot) this.addBot(r);
+      for (const f of this.sim.fighters) f.ch = this.cheats[f.id] || 0;
+    }
+
+    /** Turn the owner's cheats on or off (NR.CHEAT bits). Only ever called for the owner. */
+    setCheats(id, bits) {
+      if (!this.roster.some((r) => r.id === id)) return;
+      this.cheats[id] = NR.cleanCheats(bits);
+      const f = this.sim.fighter(id);
+      if (f) f.ch = this.cheats[id];
+    }
+
+    /** The owner's buttons: give a weapon, heal, knock someone out, skip the round. */
+    ownerAction(op, target, weapon) {
+      if (this.done) return;
+      const f = this.sim.fighter(target);
+      if (op === 'give') this.sim.give(f, weapon);
+      else if (op === 'heal') this.sim.heal(f);
+      else if (op === 'smite') this.sim.smite(f);
+      else if (op === 'skip') this.sim.skipRound();
     }
 
     addBot(r) { this.bots[r.id] = new NR.Bot(r.id, r.bot, Math.floor(this.rand() * 1e9)); }

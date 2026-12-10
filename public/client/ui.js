@@ -65,7 +65,8 @@
       btn(['Join online', h('small', {}, 'Pick a lobby on a server')], () => ui.show('join'), ''),
       btn(['Skins', h('small', {}, 'Dress up your fighters')], () => ui.show('skins', { from: 'main' }), ''),
       btn(['Settings', h('small', {}, 'Themes, controllers, keys, sound')], () => ui.show('settings'), ''),
-      btn(['How to play', h('small', {}, 'Moves, weapons, stages')], () => ui.show('help'), ''));
+      btn(['How to play', h('small', {}, 'Moves, weapons, stages')], () => ui.show('help'), ''),
+      NR.isOwner() ? btn(['Admin', h('small', {}, 'Owner only: cheats, kicks and bans')], () => ui.show('admin', { from: 'main' }), '') : null);
     ui.animateLogo(logo);
     const touch = NR.touch.wanted();
     const full = touch && NR.touch.canFullscreen() ? btn(document.fullscreenElement ? 'Leave full screen' : 'Full screen', () => { NR.touch.toggleFullscreen(); setTimeout(() => ui.current === 'main' && ui.refresh(), 300); }, 'btn small') : null;
@@ -263,7 +264,7 @@
         btn(r.playing || r.people >= r.size ? 'Watch' : 'Join', () => A.conn.send({ t: 'enter', id: r.id }), 'btn')));
     return h('section', { class: 'screen wide', style: { '--w': 'min(820px, 100vw)' } },
       h('button', { class: 'back', onclick: sound(() => A.leaveOnline()), 'data-back': 'leave' }, '‹ Disconnect'),
-      h('div', { class: 'row spread' }, h('h2', {}, 'Lobbies'), A.shareText ? h('code', {}, A.shareText) : null),
+      h('div', { class: 'row spread' }, h('h2', {}, 'Lobbies'), h('div', { class: 'row' }, A.shareText ? h('code', {}, A.shareText) : null, A.admin ? btn('Admin', () => ui.show('admin', { from: 'rooms' }), 'btn small') : null)),
       h('p', {}, A.rooms.length ? 'Join one, or open your own and run it. If a match is on, you watch until the next one.' : 'Nobody has opened a lobby yet. Open one and it shows up here for everyone connected.'),
       h('div', { class: 'rooms' }, A.rooms.map(row)),
       h('div', { class: 'row', style: { marginTop: '22px' } }, btn('Open a lobby', () => ui.show('newroom'), 'btn go')));
@@ -341,7 +342,7 @@
     const seated = L.slots.some((s) => s && s.id === me), n = L.slots.filter(Boolean).length;
     return h('section', { class: 'screen wide' },
       h('button', { class: 'back', onclick: sound(() => NR.app.leaveLobby()), 'data-back': 'leave' }, '‹ All lobbies'),
-      h('div', { class: 'row spread' }, h('h2', { class: 'given' }, L.name), NR.app.shareText ? h('code', {}, NR.app.shareText) : null),
+      h('div', { class: 'row spread' }, h('h2', { class: 'given' }, L.name), h('div', { class: 'row' }, NR.app.shareText ? h('code', {}, NR.app.shareText) : null, NR.app.admin ? btn('Admin', () => ui.show('admin', { from: 'lobby' }), 'btn small') : null)),
       h('p', {}, isHost ? 'You are the host: pick the slots, stage and rules, add bots, then start.' : 'The host picks the slots, stage and rules, and starts the match.'),
       !seated ? h('div', { class: 'note' }, h('p', {}, 'The lobby is full, so you are watching. You get a slot when one frees up.')) : null,
       L.watching.length ? h('p', {}, `Watching: ${L.watching.join(', ')}`) : null,
@@ -375,7 +376,8 @@
     h('div', { class: 'set' }, h('span', {}, 'Theme'), btn(themeName(), () => ui.show('themes', opts))),
     h('div', { class: 'set' }, h('span', {}, 'Touch controls'), btn(NR.touch.MODES[NR.settings.touch], () => ui.show('touch', opts))),
     h('div', { class: 'set' }, h('span', {}, 'Controllers'), btn('Set up', () => ui.show('pads', opts))),
-    h('div', { class: 'set' }, h('span', {}, 'Keyboard'), btn('Change keys', () => ui.show('controls', opts))));
+    h('div', { class: 'set' }, h('span', {}, 'Keyboard'), btn('Change keys', () => ui.show('controls', opts))),
+    h('div', { class: 'set' }, h('span', {}, 'Owner key'), btn(NR.isOwner() ? 'Signed in' : 'Enter key', () => ui.show('ownerkey', opts))));
 
   // ---- themes
 
@@ -453,6 +455,93 @@
           h('div', { class: 'row' }, btn('Surprise me', () => { set(NR.randomSkin()); ui.refresh(); }), btn('Default', () => { set(null); ui.refresh(); }))),
         h('div', {}, colors('body', 'Body'), colors('accent', 'Second colour'), chips('hat', 'Headgear', NR.SKINS.hats), chips('eyes', 'Eyes', NR.SKINS.eyes), chips('pattern', 'Outfit', NR.SKINS.patterns),
           h('p', { style: { marginTop: '14px' } }, 'Very dark body colours are lightened, so nobody can hide in the shadows.'))));
+  };
+
+  // ---- the owner
+
+  S.ownerkey = (opts = {}) => {
+    const st = NR.settings, status = h('div', {});
+    const input = h('input', { type: 'password', value: '', placeholder: 'nr-…', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off', 'aria-label': 'Owner key',
+      onkeydown: (e) => { if (e.key === 'Enter') save(); } });
+    const save = () => {
+      if (!NR.isOwnerKey(input.value)) { status.replaceChildren(h('div', { class: 'note bad' }, h('p', {}, 'That is not this game’s owner key.'))); return; }
+      st.ownerKey = input.value.trim(); NR.saveSettings();
+      NR.app.signIn();
+      toast('You are signed in as the owner.');
+      ui.refresh();
+    };
+    const out = () => { st.ownerKey = ''; NR.saveSettings(); NR.app.setCheats(0); toast('Signed out. This browser is no longer the owner’s.'); ui.refresh(); };
+    return h('section', { class: opts.inGame ? 'screen center' : 'screen', style: { '--w': 'min(640px, 100vw)', width: opts.inGame ? 'min(600px, 94vw)' : null } },
+      back('settings', opts), h('h2', {}, 'Owner key'),
+      !NR.OWNER_HASH ? h('div', { class: 'note' }, h('p', {}, 'This copy of the game has no owner yet. Its owner runs  node admin-setup.js  in the game’s folder, which makes the key.'))
+        : NR.isOwner() ? [h('p', { class: 'lead' }, 'This browser is signed in as the owner of the game.'),
+          h('p', {}, 'You get the Admin panel: cheats in your own matches, and on any server running this game, removing, renaming and banning people.'),
+          h('div', { class: 'row' }, btn('Open Admin', () => ui.show('admin', opts.inGame ? { inGame: true } : { from: 'main' }), 'btn go'), twice('Sign out', 'Really sign out?', out))]
+          : [h('p', {}, 'Only for the owner of the game. Paste the key from owner-key.txt; this browser remembers it.'),
+            h('label', { class: 'field' }, h('span', {}, 'Key'), input), status,
+            h('div', { class: 'row' }, btn('Sign in', save, 'btn go'))]);
+  };
+
+  /** The owner's panel: cheats, and everyone on the server. */
+  S.admin = (opts = {}) => {
+    const A = NR.app, D = A.adminData, server = !!(A.conn && A.admin), target = A.cheatTarget();
+    const inMatch = target !== null && target !== undefined && A.canCheat();
+    if (server && !ui.adminPoll) { // keep the lists fresh while this is open
+      A.adminSend({ op: 'list' });
+      ui.adminPoll = setInterval(() => { if (ui.current !== 'admin' || !A.conn) { clearInterval(ui.adminPoll); ui.adminPoll = null; return; } A.adminSend({ op: 'list' }); }, 2000);
+    }
+    const cheats = A.canCheat() ? [
+      h('h3', {}, 'Cheats'),
+      h('p', {}, A.mode === 'local' ? 'For the first person in this match. Nobody else can switch them on.' : 'For your own fighter. They stay on from match to match until you switch them off.'),
+      NR.CHEATS.map((c) => {
+        const on = !!(A.cheats & c.bit);
+        return h('div', { class: 'set' }, h('span', {}, c.label, h('small', { class: 'about' }, c.about)),
+          h('button', { class: 'toggle' + (on ? ' on' : ''), role: 'switch', 'aria-checked': String(on), 'aria-label': c.label, onclick: sound(() => { A.setCheats(A.cheats ^ c.bit); ui.refresh(); }) }));
+      }),
+      inMatch ? [
+        h('h3', {}, 'In this match'),
+        h('div', { class: 'row' }, btn('Heal me', () => A.ownerAct('heal', target)), twice('Skip round', 'Really skip?', () => A.ownerAct('skip'), 'Ends this round with nobody winning it')),
+        h('h3', {}, 'Give me a weapon'),
+        h('div', { class: 'chips' }, NR.SPAWNABLE.map((k) => h('button', { class: 'chip', onclick: sound(() => { A.ownerAct('give', target, k); toast(`${NR.WEAPONS[k].name} on its way.`); }) }, NR.WEAPONS[k].name))),
+        h('h3', {}, 'Knock someone out'),
+        h('div', { class: 'chips' }, A.game.info.roster.filter((r) => r.id !== target).map((r) => h('button', { class: 'chip', onclick: sound(() => A.ownerAct('smite', r.id)) }, r.name)))
+      ] : h('p', { class: 'note' }, 'Weapons, healing and knock-outs: open Admin from the pause menu during one of your matches.')
+    ] : null;
+
+    let people = null;
+    if (A.conn && !A.admin) people = h('div', { class: 'note' }, h('p', {}, 'This server has not accepted you as the owner.'));
+    else if (!A.conn) people = [h('h3', {}, 'People'), h('p', {}, 'Removing, renaming and banning people works on a server: connect with Host online or Join online, then open Admin from the lobby list.')];
+    else if (!D) people = h('p', { class: 'lead' }, 'Asking the server…');
+    else {
+      const when = (t) => (t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'for good');
+      people = [
+        h('h3', {}, `People on this server (${D.players.length})`),
+        h('div', { class: 'admin-list' }, D.players.map((p) => {
+          const hours = h('select', { 'aria-label': `Ban ${p.name} for` }, [['1', '1 hour'], ['24', '24 hours'], ['168', '1 week'], ['0', 'For good']].map(([v, t]) => h('option', { value: v, selected: v === '24' || null }, t)));
+          return h('div', { class: 'admin-row' },
+            h('div', {}, h('b', { class: 'given' }, p.name), p.me ? h('span', { class: 'tag-you' }, 'You') : null,
+              h('small', {}, [p.lobby ? `${p.playing ? 'Fighting in' : 'In'} “${p.lobby}”` : 'Choosing a lobby', p.ip].filter(Boolean).join(' · '))),
+            p.me || p.admin ? null : h('div', { class: 'row' },
+              p.lobby ? btn('Kick', () => A.adminSend({ op: 'kick', id: p.id }), 'btn small', { title: 'Back to the lobby list; they cannot rejoin that lobby' }) : null,
+              twice('Rename', 'Rename?', () => A.adminSend({ op: 'rename', id: p.id }), 'Gives them one of the fighters’ names. If they were warned this week, they are banned for 24 hours instead.'),
+              hours, twice('Ban', 'Really ban?', () => A.adminSend({ op: 'ban', id: p.id, hours: Number(hours.value) }), 'Disconnects them and keeps them out')));
+        })),
+        h('h3', {}, `Lobbies (${D.lobbies.length})`),
+        D.lobbies.length ? h('div', { class: 'admin-list' }, D.lobbies.map((l) => h('div', { class: 'admin-row' },
+          h('div', {}, h('b', { class: 'given' }, l.name), h('small', {}, `Host: ${l.host} · ${l.people} ${l.people === 1 ? 'person' : 'people'} · ${l.playing ? 'fighting' : 'in the lobby'}`)),
+          h('div', { class: 'row' },
+            l.playing ? twice('End match', 'End it?', () => A.adminSend({ op: 'stop', lobby: l.id })) : null,
+            twice('Close', 'Really close?', () => A.adminSend({ op: 'close', lobby: l.id }), 'Sends everyone in it back to the list'))))) : h('p', {}, 'None open.'),
+        h('h3', {}, `Banned (${D.bans.length})`),
+        D.bans.length ? h('div', { class: 'admin-list' }, D.bans.map((b) => h('div', { class: 'admin-row' },
+          h('div', {}, h('b', { class: 'given' }, b.name), h('small', {}, [b.reason, b.until ? `until ${when(b.until)}` : 'for good', b.ip].filter(Boolean).join(' · '))),
+          btn('Unban', () => A.adminSend({ op: 'unban', ban: b.id }), 'btn small')))) : h('p', {}, 'Nobody.')
+      ];
+    }
+    return h('section', { class: opts.inGame ? 'screen center' : 'screen wide', style: { '--w': 'min(820px, 100vw)', width: opts.inGame ? 'min(760px, 96vw)' : null } },
+      back(opts.inGame ? 'pause' : opts.from || 'main'), h('h2', {}, 'Admin'),
+      !A.canCheat() && !A.conn ? h('div', { class: 'note' }, h('p', {}, 'Only the owner of the game can use this. Enter the owner key in Settings.')) : null,
+      cheats, people);
   };
 
   // ---- touch controls
@@ -577,6 +666,7 @@
         btn('Resume', () => NR.app.resume(), ''),
         !online ? btn('Restart match', () => NR.app.startLocal(), '') : null,
         btn('Settings', () => ui.show('settings', { inGame: true }), ''),
+        NR.app.canCheat() ? btn('Admin', () => ui.show('admin', { inGame: true }), '') : null,
         isHost ? btn('End match for everyone', () => NR.app.conn.send({ t: 'stop' }), '') : null,
         btn(online ? 'Leave lobby' : 'Quit to menu', () => (online ? NR.app.leaveLobby() : NR.app.quit()), '')));
   };

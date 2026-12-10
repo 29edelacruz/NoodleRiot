@@ -1,1 +1,4 @@
 node_modules/
+# The owner's secret key (admin-setup.js) and the server's ban list
+owner-key.txt
+bans.json

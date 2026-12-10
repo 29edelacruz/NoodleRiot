@@ -110,7 +110,8 @@
         atk: null, atkT: 0, atkAim: 0, hits: [], cd: 0, abuf: 0, combo: 0, comboT: 0, kickback: 0,
         inv: 0, respawn: 0, prev: 0, hazardCd: 0, propCd: 0,
         lastHitBy: null, lastHitT: -999, rewind: 0, hist: [],
-        kos: 0, dealt: 0, falls: 0
+        kos: 0, dealt: 0, falls: 0,
+        ch: 0 // the owner's cheats (NR.CHEAT bits); see owner.js
       };
       body.nrF = f;
       Body.setInertia(body, Infinity);
@@ -280,7 +281,7 @@
       if (f.stun > 0) f.stun--;
 
       // Horizontal: ease toward the target speed, relative to what we stand on.
-      let top = C.RUN * ((held && held.slow) || 1);
+      let top = C.RUN * ((held && held.slow) || 1) * (f.ch & NR.CHEAT.FAST ? 1.75 : 1);
       if (f.atk && f.ground) top *= 0.72;
       const wind = this.wind();
       const base = f.ground ? f.gvx + wind * 1.4 : wind * 4.5;
@@ -297,8 +298,9 @@
       if (f.wallT > 0) f.wallT--;
       if (f.jbuf > 0) f.jbuf--;
       if (pressed & BTN.U) f.jbuf = 7;
+      const moon = f.ch & NR.CHEAT.JUMP ? 1.45 : 1;
       if (f.jbuf && f.coyote && f.stun === 0) {
-        vy = -C.JUMP + Math.min(0, f.gvy);
+        vy = -C.JUMP * moon + Math.min(0, f.gvy);
         f.jbuf = f.coyote = f.ground = 0; f.canCut = true;
         this.emit('jump', { id: f.id, x: b.position.x, y: b.position.y + HALF_H });
       } else if (f.jbuf && f.wallT && f.stun === 0) {
@@ -307,8 +309,9 @@
         this.emit('jump', { id: f.id, x: b.position.x + f.wallDir * HALF_W, y: b.position.y });
       } else if (f.jbuf && f.air && !f.ground && !f.coyote && f.stun === 0) {
         // Second jump. For a moment after it, being hit does not knock you over (see damage).
-        vy = Math.min(vy, -C.JUMP2);
+        vy = Math.min(vy, -C.JUMP2 * moon);
         f.jbuf = f.air = 0; f.canCut = true;
+        if (moon > 1) f.air = 1; // moon jump: as many as you like
         f.brace = C.SAVE + Math.min(6, f.rewind); f.saved = false; // you saw the attack that much later
         this.emit('jump', { id: f.id, x: b.position.x, y: b.position.y + HALF_H, n: 2 });
       }
@@ -372,7 +375,8 @@
     }
 
     fire(f, w) {
-      f.cd = w.cd; f.ammo--; f.kickback = 8;
+      f.cd = w.cd; f.kickback = 8;
+      if (!(f.ch & NR.CHEAT.AMMO) || w.returns) f.ammo--;
       const c = Math.cos(f.aim), s = Math.sin(f.aim);
       Body.setVelocity(f.body, { x: f.body.velocity.x - c * w.recoil, y: f.body.velocity.y - s * w.recoil * (f.ground ? 0.6 : 1) });
       const from = this.shoulder(f);
@@ -516,7 +520,9 @@
      * @param {?number} by    id of the fighter responsible, for scoring
      */
     damage(f, dmg, kx, ky, by, kind, at) {
-      if (f.st === ST.GONE || f.inv > 0) return;
+      if (f.st === ST.GONE || f.inv > 0 || f.ch & NR.CHEAT.GOD) return;
+      const hitter = by !== null && by !== undefined && by !== f.id ? this.fighter(by) : null;
+      if (hitter && hitter.ch & NR.CHEAT.POWER && dmg > 0) dmg = Math.max(dmg, f.hp + 1); // one-hit KO
       const b = f.body;
       const scale = 1 + (1 - Math.max(0, f.hp) / 100) * 0.55; // the hurt fly further
       kx *= scale; ky *= scale;
@@ -657,6 +663,7 @@
     /** Melee weapons break after a number of hits. */
     wear(f) {
       if (!f.weapon || f.atk !== f.weapon) return; // kicks and bare fists cost nothing
+      if (f.ch & NR.CHEAT.AMMO) return;
       if (--f.ammo > 0) return;
       const p = this.hand(f);
       this.emit('break', { x: p.x, y: p.y, k: f.weapon });
@@ -1057,6 +1064,7 @@
       for (const f of this.fighters) {
         const p = f.body.position;
         if (f.st !== ST.GONE && (p.y > C.KILL_Y || p.x < -C.KILL_PAD_X || p.x > C.W + C.KILL_PAD_X)) {
+          if (f.ch & NR.CHEAT.GOD && f.st < ST.DEAD) { this.rescue(f); continue; }
           if (f.st === ST.DEAD) f.st = ST.GONE; else this.kill(f, 'fall');
           this.emit('splash', { x: p.x, y: p.y });
         }
@@ -1070,7 +1078,7 @@
       let standing = this.fighters.filter((f) => f.st < ST.DEAD || f.lives > 0);
       if (this.tick > overtime && this.tick % 15 === 0) {
         for (const f of standing) {
-          if (f.st < ST.DEAD && this.fighters.filter((o) => o.st < ST.DEAD || o.lives > 0).length > 1) {
+          if (f.st < ST.DEAD && !(f.ch & NR.CHEAT.GOD) && this.fighters.filter((o) => o.st < ST.DEAD || o.lives > 0).length > 1) {
             f.hp -= 1; if (f.hp <= 0) this.kill(f, 'overtime');
           }
         }
@@ -1081,6 +1089,44 @@
         this.winner = standing.length ? standing[0].id : null;
         this.emit('roundover', { id: this.winner });
       }
+    }
+
+    // ------------------------------------------------------- owner's actions
+
+    /** Put a fighter in god mode back on the stage, keeping what they hold. */
+    rescue(f) {
+      const keep = { hp: f.hp, weapon: f.weapon, ammo: f.ammo, fuse: f.fuse, lives: f.lives };
+      this.respawnFighter(f);
+      Object.assign(f, keep, { inv: 30 });
+    }
+
+    /** Owner only: hand someone a weapon, fully loaded. */
+    give(f, k) {
+      const w = NR.WEAPONS[k];
+      if (!f || f.st !== ST.ACTIVE || !w || !w.odds) return;
+      if (f.weapon) this.throwWeapon(f, 'drop');
+      Object.assign(f, { weapon: k, ammo: w.kind === 'melee' ? w.uses : w.ammo, fuse: 0, cd: 6 });
+      this.emit('pickup', { id: f.id, x: f.body.position.x, y: f.body.position.y - 30, k });
+    }
+
+    /** Owner only: full health. */
+    heal(f) { if (f && f.st < ST.DEAD) { f.hp = 100; this.emit('spawn', { id: f.id, x: f.body.position.x, y: f.body.position.y }); } }
+
+    /** Owner only: knock someone out on the spot. */
+    smite(f) {
+      if (!f || f.st >= ST.DEAD) return;
+      const p = f.body.position;
+      this.emit('boom', { x: p.x, y: p.y, r: 70 });
+      f.lastHitBy = null; f.inv = 0;
+      this.kill(f, 'boom');
+      Body.setVelocity(f.body, { x: (this.rand() - 0.5) * 14, y: -20 });
+    }
+
+    /** Owner only: end the round now, with nobody taking it. */
+    skipRound() {
+      if (this.over) return;
+      this.over = true; this.overTick = this.tick; this.winner = null;
+      this.emit('roundover', { id: null });
     }
 
     // ---------------------------------------------------------------- snapshot
@@ -1113,7 +1159,7 @@
       const b = f.body, r = (v) => Math.round(v * 1000) / 1000;
       return [r(b.position.x), r(b.position.y), r(b.velocity.x), r(b.velocity.y), r(b.angle), f.st, f.ground, r(f.gvx), r(f.gvy),
         f.coyote, f.jbuf, f.canCut ? 1 : 0, f.wallT, f.wallDir, f.drop, r(f.stun), f.getup, f.weapon, f.ammo === Infinity ? -1 : f.ammo,
-        f.atk, f.atkT, r(f.atkAim), f.cd, f.abuf, f.combo, f.comboT, f.prev, f.fc, f.plank ? this.planks.indexOf(f.plank) : -1, f.air];
+        f.atk, f.atkT, r(f.atkAim), f.cd, f.abuf, f.combo, f.comboT, f.prev, f.fc, f.plank ? this.planks.indexOf(f.plank) : -1, f.air, f.ch];
     }
 
     importOwn(id, s) {
@@ -1124,6 +1170,7 @@
       f.canCut = !!f.canCut;
       f.plank = s[28] >= 0 ? this.planks[s[28]] : null;
       f.air = s[29];
+      f.ch = NR.cleanCheats(s[30]);
       Body.setPosition(b, { x: s[0], y: s[1] });
       Body.setAngle(b, s[4]);
       Body.setVelocity(b, { x: s[2], y: s[3] });
