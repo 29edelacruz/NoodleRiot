@@ -14,9 +14,9 @@
   const C = NR.C, ST = NR.ST, BTN = NR.BTN;
 
   NR.SKILLS = {
-    easy:   { label: 'Easy',   react: 26, aimErr: 0.22, swing: 0.10, trigger: 0.05, lead: 0 },
-    normal: { label: 'Normal', react: 14, aimErr: 0.10, swing: 0.22, trigger: 0.14, lead: 0.5 },
-    hard:   { label: 'Hard',   react: 7,  aimErr: 0.04, swing: 0.45, trigger: 0.35, lead: 0.9 }
+    easy:   { label: 'Easy',   react: 26, aimErr: 0.22, swing: 0.10, trigger: 0.05, lead: 0, dodge: 0 },
+    normal: { label: 'Normal', react: 14, aimErr: 0.10, swing: 0.22, trigger: 0.14, lead: 0.5, dodge: 0.04 },
+    hard:   { label: 'Hard',   react: 7,  aimErr: 0.04, swing: 0.45, trigger: 0.35, lead: 0.9, dodge: 0.16 }
   };
 
   class Bot {
@@ -73,10 +73,13 @@
       if (sim.navTick === sim.tick) return sim.nav;
       const out = [];
       for (const s of sim.solids) out.push({ x0: s.x, x1: s.x + s.w, y: s.y, thin: false });
-      for (const p of sim.planks) out.push({ x0: p.x, x1: p.x + p.w, y: p.y, thin: true, off: p.gone > 0 });
+      for (const p of sim.planks) out.push({ x0: p.x, x1: p.x + p.w, y: p.y, thin: true, off: p.gone > 0, bounce: !!p.def.bounce });
       for (const h of sim.stage.hazards) if (h.type === 'lava') {
         const soon = Math.min(NR.hazardAt(h, sim.tick).y, NR.hazardAt(h, sim.tick + 50).y, NR.hazardAt(h, sim.tick + 100).y);
         for (const s of out) if (s.y > soon - 26) s.hot = true;
+      } else if (h.type === 'train') {
+        const z = NR.hazardAt(h, sim.tick + 8);
+        if (z.warn || z.on) for (const s of out) if (s.y > z.y + 8) s.hot = true;
       }
       sim.nav = out; sim.navTick = sim.tick; // shared between all bots this tick
       return out;
@@ -141,7 +144,13 @@
         if (!d) return 0;
         const x = NR.clamp(p.x, d.x0 + 22, d.x1 - 22);
         let m = right(x - p.x);
+        if (d.bounce && v.y > 1 && feet < d.y + 8) m |= BTN.D; // land softly instead of bouncing for ever
         if (f.wallT > 0 && feet > d.y - 10 && v.y > -2) m |= BTN.U; // wall jump back up
+        else if (f.air && v.y > 2) { // nothing safe below: use the second jump
+          const below = this.under(sim, p.x, feet);
+          if (!below || below.hot) m |= BTN.U;
+        }
+        if (f.air && this.threatened(sim, f) && this.rand() < this.s.dodge) m |= BTN.U;
         return m;
       }
 
@@ -154,7 +163,7 @@
         const q = this.target.body.position;
         gx = q.x; goalS = this.under(sim, q.x, q.y);
         const w = NR.WEAPONS[f.weapon || 'fists'];
-        keep = w.kind === 'melee' ? w.reach * 0.6 : w.kind === 'bomb' ? 280 : 250;
+        keep = w.kind === 'melee' ? w.reach * 0.6 : w.kind === 'bomb' ? 280 : Math.min(250, (w.range || 999) * 0.75);
       }
       if (!goalS) { goalS = here; gx = NR.clamp(gx, here.x0 + 40, here.x1 - 40); }
 
@@ -181,6 +190,17 @@
       this.lastX = p.x;
       if (this.stuck > 8) { m |= BTN.U; this.stuck = 0; }
       return m;
+    }
+
+    /** Is someone about to land a hit on us? */
+    threatened(sim, f) {
+      const p = f.body.position;
+      for (const o of sim.fighters) {
+        if (o === f || o.st !== ST.ACTIVE || !o.atk) continue;
+        const w = NR.WEAPONS[o.atk], q = o.body.position;
+        if (o.atkT < w.wind + 2 && Math.hypot(q.x - p.x, q.y - p.y) < w.reach + 30) return true;
+      }
+      return sim.shots.some((s) => s.by !== f.id && !s.stuck && Math.hypot(s.x + s.vx * 5 - p.x, s.y + s.vy * 5 - p.y) < 60);
     }
 
     /** Buttons that lead from surface `a` toward neighbouring surface `b`. */
@@ -227,7 +247,12 @@
     avoidHazards(sim, f, m) {
       const p = f.body.position;
       for (const h of sim.stage.hazards) {
-        if (h.type === 'icicles' || h.type === 'lava') continue;
+        if (['icicles', 'lava', 'train', 'wind'].includes(h.type)) continue; // routes avoid lava and trains
+        if (h.type === 'geyser') {
+          const z = NR.hazardAt(h, sim.tick), mid = h.x + h.w / 2;
+          if ((z.warn > 0.3 || z.on) && Math.abs(p.x - mid) < h.w / 2 + 32 && p.y > h.y - h.h - 20 && p.y < h.y) return (m & ~(BTN.L | BTN.R)) | (p.x > mid ? BTN.R : BTN.L);
+          continue;
+        }
         const z = NR.hazardAt(h, sim.tick + 16);
         if (z.r) {
           const dx = p.x - z.x, dy = p.y - z.y;
@@ -254,18 +279,22 @@
         const it = sim.nearestItem(f, 52);
         if (it && it.ammo > 0 && !(it.fuse && it.fuse < 40) && this.rand() < 0.2) return f.prev & BTN.GRAB ? 0 : BTN.GRAB;
       }
+      if (f.weapon && NR.WEAPONS[f.weapon].returns && sim.ballNear(f) && this.rand() < 0.2) return f.prev & BTN.GRAB ? 0 : BTN.GRAB;
       const t = this.target;
       if (!t || t.st >= ST.DEAD) {
         this.aim = NR.lerpAngle(this.aim, move & BTN.L ? Math.PI : move & BTN.R ? 0 : this.aim, 0.2);
         return 0;
       }
-      const w = NR.WEAPONS[f.weapon || 'fists'];
+      let w = NR.WEAPONS[f.weapon || 'fists'];
+      if (w.returns && f.ammo <= 0) w = NR.WEAPONS.fists; // until a steel ball comes back
       let dx = t.body.position.x - p.x, dy = t.body.position.y - 4 - (p.y + C.SHOULDER_Y);
       const dist = Math.hypot(dx, dy);
       let lob = 0;
       if (w.kind === 'gun' && w.speed) {
         const time = (dist / w.speed) * this.s.lead;
         dx += t.body.velocity.x * time; dy += t.body.velocity.y * time * 0.5;
+        const g = NR.SHOTS[w.shot].grav, air = dist / w.speed;
+        if (g > 0.05) dy -= g * air * air * 0.5; // aim above to allow for the drop
       } else if (w.kind === 'bomb') lob = -Math.min(0.6, dist / 900) * Math.sign(dx || 1);
       const want = Math.atan2(dy, dx) + this.err + (lob ? lob * Math.sign(dx || 1) * (dx > 0 ? 1 : -1) : 0);
       this.aim = NR.wrapAngle(NR.lerpAngle(this.aim, want, 0.28));
@@ -278,8 +307,8 @@
           if (!f.weapon && this.rand() < 0.22) m |= BTN.GRAB; // kick
           else if (fresh) m |= BTN.ATK;
         } else if (f.weapon && dist > 220 && dist < 420 && this.rand() < 0.002) m |= BTN.GRAB; // surprise throw
-      } else if (dist < (w.shot === 'pellet' ? 330 : 950) && !sim.rayBlocked(p.x, p.y + C.SHOULDER_Y, t.body.position.x, t.body.position.y)) {
-        const tooClose = (w.shot === 'rocket' || w.kind === 'bomb') && dist < 150;
+      } else if (dist < (w.range || 950) && !sim.rayBlocked(p.x, p.y + C.SHOULDER_Y, t.body.position.x, t.body.position.y)) {
+        const tooClose = (w.kind === 'bomb' || NR.SHOTS[w.shot].blast) && dist < 150;
         if (w.auto) { if (this.rand() < 0.75) m |= BTN.ATK; }
         else if (fresh && !tooClose && (w.kind !== 'bomb' || dist < 560) && this.rand() < this.s.trigger) m |= BTN.ATK;
       }

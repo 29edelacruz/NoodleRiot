@@ -27,6 +27,9 @@
   const HALF_H = C.HULL_H / 2, HALF_W = C.HULL_W / 2;
   const CORE = HALF_H - HALF_W; // half length of the capsule's inner segment
 
+  /** What a steel ball is doing. */
+  const BALL = NR.BALL = { FLY: 0, DRILL: 1, RETURN: 2 };
+
   const PROPS = {
     crate: { size: 44, hp: 45, density: 0.0011 },
     barrel: { size: 42, hp: 18, density: 0.0014, blast: 150, dmg: 46, kb: 18 }
@@ -102,7 +105,7 @@
         weapon: null, ammo: 0, fuse: 0,
         // movement state
         ground: 0, gvx: 0, gvy: 0, plank: null, coyote: 0, jbuf: 0, canCut: false,
-        wallT: 0, wallDir: 0, drop: 0, stun: 0, rag: 0, ragAge: 0, getup: 0,
+        wallT: 0, wallDir: 0, drop: 0, stun: 0, air: 1, brace: 0, saved: false, rag: 0, ragAge: 0, getup: 0,
         // attack state: atk is a key into NR.WEAPONS while a melee attack plays
         atk: null, atkT: 0, atkAim: 0, hits: [], cd: 0, abuf: 0, combo: 0, comboT: 0, kickback: 0,
         inv: 0, respawn: 0, prev: 0, hazardCd: 0, propCd: 0,
@@ -132,9 +135,11 @@
       for (const f of this.fighters) this.control(f, inputs[f.id] || { m: 0, a: f.aim });
       this.separateFighters();
 
+      const gust = this.wind();
       // Remember where things were, for one-way planks and impact damage.
       for (const b of this.world.bodies) {
         if (b.isStatic) continue;
+        if (gust && !(b.nrF && b.nrF.st === ST.ACTIVE)) Body.setVelocity(b, { x: b.velocity.x + gust * 0.1, y: b.velocity.y });
         this.capSpeed(b);
         b.nrBottom = lowest(b);
         b.nrVx = b.velocity.x; b.nrVy = b.velocity.y;
@@ -161,6 +166,9 @@
         if (f.hist.length > 48) f.hist.splice(0, 2);
       }
     }
+
+    /** Sideways push of the air right now, -1..1. */
+    wind() { return this.locked ? 0 : NR.windAt(this.stage, this.tick); }
 
     capSpeed(b) {
       const v = b.velocity, s = Math.hypot(v.x, v.y);
@@ -192,12 +200,18 @@
       if (f.kickback > 0) f.kickback--;
       if (f.comboT > 0 && --f.comboT === 0) f.combo = 0;
       if (f.atk && ++f.atkT >= NR.swingLength(NR.WEAPONS[f.atk])) f.atk = null;
+      if (f.brace > 0) f.brace--;
+      if (f.fuse > 0 && this.auth && --f.fuse === 0) { // held a lit bomb for too long
+        const p = this.hand(f); f.weapon = null;
+        this.explode(p.x, p.y, 150, NR.WEAPONS.bomb.dmg, NR.WEAPONS.bomb.kb, f.id);
+      }
 
       if (f.st === ST.RAGDOLL) {
         // Stay down until the timer is up. Regaining control in mid-air is allowed:
         // it gives a fighter knocked off a ledge one chance to get back.
         f.ragAge++;
         if (f.rag > 0) f.rag--;
+        if (inp.m & BTN.LIMP) f.rag = Math.max(f.rag, 2); // hold to stay down
         const speed = Math.hypot(b.velocity.x, b.velocity.y);
         if (f.rag === 0 && (speed < 5 || !f.ground || f.ragAge > 130)) this.standUp(f);
         f.prev = inp.m;
@@ -216,6 +230,17 @@
         const half = (a) => Math.abs(Math.cos(a)) * CORE + HALF_W;
         Body.setPosition(b, { x: b.position.x, y: b.position.y - (half(to) - half(from)) });
         Body.setAngle(b, to);
+      }
+
+      // Going limp on purpose. Online the server decides, so it is not predicted.
+      if (pressed & BTN.LIMP && f.getup === 0) {
+        if (this.auth) {
+          const v = b.velocity;
+          this.ragdoll(f, 20);
+          Body.setAngularVelocity(b, NR.clamp(v.x * 0.022, -0.2, 0.2) || f.fc * 0.05);
+          this.emit('limp', { id: f.id, x: b.position.x, y: b.position.y });
+        }
+        return;
       }
 
       this.takeAim(f, inp, m);
@@ -257,13 +282,14 @@
       // Horizontal: ease toward the target speed, relative to what we stand on.
       let top = C.RUN * ((held && held.slow) || 1);
       if (f.atk && f.ground) top *= 0.72;
-      const base = f.ground ? f.gvx : 0;
+      const wind = this.wind();
+      const base = f.ground ? f.gvx + wind * 1.4 : wind * 4.5;
       const target = base + dir * top;
       const rel = vx - base;
       let accel;
       if (dir && Math.sign(rel) === dir && Math.abs(rel) > top) accel = f.ground ? 0.3 : 0.08; // keep momentum
       else if (dir) accel = f.ground ? (ice ? 0.2 : 0.95) : 0.5;
-      else accel = f.ground ? (ice ? 0.05 : f.stun ? 0.25 : 0.75) : 0.07;
+      else accel = f.ground ? (ice ? 0.05 : f.stun ? 0.25 : 0.75) : Math.max(0.07, Math.abs(wind) * 0.2);
       vx += NR.clamp(target - vx, -accel, accel);
 
       // Jump: buffered presses and a little grace after leaving a ledge.
@@ -279,6 +305,12 @@
         vy = -C.JUMP * 0.92; vx = -f.wallDir * 7.6;
         f.jbuf = f.wallT = 0; f.canCut = true;
         this.emit('jump', { id: f.id, x: b.position.x + f.wallDir * HALF_W, y: b.position.y });
+      } else if (f.jbuf && f.air && !f.ground && !f.coyote && f.stun === 0) {
+        // Second jump. For a moment after it, being hit does not knock you over (see damage).
+        vy = Math.min(vy, -C.JUMP2);
+        f.jbuf = f.air = 0; f.canCut = true;
+        f.brace = C.SAVE + Math.min(6, f.rewind); f.saved = false; // you saw the attack that much later
+        this.emit('jump', { id: f.id, x: b.position.x, y: b.position.y + HALF_H, n: 2 });
       }
       if (f.canCut && !(m & BTN.U) && vy < -4) { vy *= 0.5; f.canCut = false; } // short hop
       if (vy >= 0) f.canCut = false;
@@ -299,14 +331,14 @@
       if (pressed & BTN.ATK) f.abuf = 8;
       const w = NR.WEAPONS[f.weapon || 'fists'];
 
-      if (f.fuse > 0 && this.auth && --f.fuse === 0) { // held a lit bomb for too long
-        const p = this.hand(f); f.weapon = null;
-        this.explode(p.x, p.y, 150, NR.WEAPONS.bomb.dmg, NR.WEAPONS.bomb.kb, f.id);
-        return;
-      }
       if (f.stun > 0 || f.atk) return;
 
+      // Every steel ball is in the air: fight bare-handed; grab calls them back.
+      const away = w.returns && f.ammo <= 0;
+
       if (pressed & BTN.GRAB) {
+        if (w.returns && this.auth && this.regainBall(f)) return;
+        if (w.returns && !(m & BTN.D) && (away || this.ballsOut(f))) { if (this.auth) this.recall(f); return; }
         if (f.weapon) { if (this.auth) this.throwWeapon(f, m & BTN.D ? 'drop' : 'throw'); return; }
         if (this.auth && this.pickUp(f)) return;
         if (this.auth || !this.nearItem) this.startMelee(f, 'kick');
@@ -315,7 +347,8 @@
 
       const wants = f.abuf > 0 || (w.auto && m & BTN.ATK);
       if (!wants || f.cd > 0) return;
-      if (w.kind === 'melee') { f.abuf = 0; this.startMelee(f, f.weapon || 'fists'); }
+      if (away) { f.abuf = 0; this.startMelee(f, 'fists'); }
+      else if (w.kind === 'melee') { f.abuf = 0; this.startMelee(f, f.weapon || 'fists'); }
       else if (w.kind === 'bomb' || f.ammo <= 0) {
         f.abuf = 0;
         if (this.auth) this.throwWeapon(f, 'throw');
@@ -416,6 +449,11 @@
         const impact = b.velocity.y - p.vy;
         Body.setPosition(b, { x: b.position.x, y: b.position.y + (p.y - bottom) });
 
+        if (p.def.bounce && impact > 3 && !(f && f.st === ST.ACTIVE && f.prev & BTN.D)) { // hold down to land softly
+          Body.setVelocity(b, { x: b.velocity.x, y: f && f.st === ST.ACTIVE ? -p.def.bounce : -Math.min(impact * 0.8, p.def.bounce) });
+          if (f) { f.canCut = false; f.air = 1; f.coyote = 0; this.emit('boing', { id: f.id, x: b.position.x, y: p.y }); }
+          return;
+        }
         if (f && f.st === ST.ACTIVE) {
           Body.setVelocity(b, { x: b.velocity.x, y: p.vy });
           f.ground = 1; f.plank = p; f.gvx = p.vx; f.gvy = p.vy;
@@ -440,7 +478,7 @@
     afterPhysics(f) {
       const b = f.body;
       if (f.st === ST.ACTIVE && f.ground) {
-        f.coyote = 7;
+        f.coyote = 7; f.air = 1;
         if (!f.wasGround && b.nrVy > 5) this.emit('land', { id: f.id, x: b.position.x, y: b.position.y + HALF_H, v: b.nrVy });
       } else if (f.st === ST.RAGDOLL || f.st === ST.DEAD) {
         // Limp bodies drag along the floor rather than rolling away like logs.
@@ -453,7 +491,7 @@
         if (jolt > 12 && f.hazardCd === 0) {
           f.hazardCd = 12;
           this.emit('thud', { x: b.position.x, y: b.position.y, v: jolt });
-          if (this.auth && f.st === ST.RAGDOLL) this.damage(f, Math.min(12, jolt * 0.45), 0, 0, f.lastHitBy, 'slam');
+          if (this.auth && f.st === ST.RAGDOLL) this.damage(f, Math.min(12, jolt * 0.45), 0, 0, this.tick - f.lastHitT < 300 ? f.lastHitBy : null, 'slam');
         }
       }
     }
@@ -482,8 +520,14 @@
       const b = f.body;
       const scale = 1 + (1 - Math.max(0, f.hp) / 100) * 0.55; // the hurt fly further
       kx *= scale; ky *= scale;
-      const kb = Math.hypot(kx, ky);
-      Body.setVelocity(b, { x: b.velocity.x * 0.5 + kx, y: Math.min(b.velocity.y, 2) * 0.5 + ky });
+      let kb = Math.hypot(kx, ky);
+      // A perfectly timed second jump: the hit hurts but only nudges.
+      const save = f.brace > 0 && f.st === ST.ACTIVE && by !== null && by !== undefined && by !== f.id;
+      if (save) {
+        const k = Math.min(1, C.SAVE_KB / (kb || 1));
+        kx *= k; ky *= k; kb *= k;
+        Body.setVelocity(b, { x: b.velocity.x + kx, y: b.velocity.y + ky });
+      } else if (kind !== 'flame') Body.setVelocity(b, { x: b.velocity.x * 0.5 + kx, y: Math.min(b.velocity.y, 2) * 0.5 + ky });
 
       if (f.st !== ST.DEAD) {
         const dealt = Math.min(f.hp, dmg);
@@ -496,10 +540,14 @@
       const p = at || b.position;
       if (dmg > 0) this.emit('hit', { id: f.id, by, k: kind, x: p.x, y: p.y, a: Math.atan2(ky, kx), d: Math.round(dmg), kb });
 
-      if (kb >= C.RAGDOLL_KB) {
+      if (save) {
+        if (!f.saved && f.hp > 0) { f.saved = true; this.emit('save', { id: f.id, x: b.position.x, y: b.position.y }); }
+      } else if (kb >= C.RAGDOLL_KB) {
+        const steel = f.weapon && NR.WEAPONS[f.weapon].returns;
+        if (steel && f.st === ST.ACTIVE) this.dropBall(f);
         this.ragdoll(f, 22 + kb * 1.6);
         Body.setAngularVelocity(b, NR.clamp(kx * 0.018, -0.35, 0.35));
-        if (kb > 12.5 && f.weapon) this.throwWeapon(f, 'drop');
+        if (kb > 12.5 && f.weapon && !steel) this.throwWeapon(f, 'drop');
       } else if (f.st === ST.ACTIVE && kb > 0) f.stun = Math.max(f.stun, Math.ceil(5 + kb));
 
       if (f.hp <= 0 && f.st < ST.DEAD) this.kill(f, kind);
@@ -528,7 +576,7 @@
       Body.setAngle(f.body, 0);
       Body.setPosition(f.body, { x: best[0], y: best[1] - 60 });
       Body.setVelocity(f.body, { x: 0, y: 0 });
-      Object.assign(f, { hp: 100, inv: 120, weapon: null, ammo: 0, fuse: 0, lastHitBy: null, hist: [], atk: null, cd: 0 });
+      Object.assign(f, { hp: 100, inv: 120, weapon: null, ammo: 0, fuse: 0, lastHitBy: null, hist: [], atk: null, cd: 0, air: 1, brace: 0 });
       this.emit('spawn', { id: f.id, x: best[0], y: best[1] - 60 });
     }
 
@@ -579,7 +627,8 @@
             f.hits.push(o.id);
             let kb = w.kb, dmg = w.dmg;
             if (f.atk === 'fists' && f.combo === 3) { kb = 11; dmg = 12; } // third punch is the big one
-            this.damage(o, dmg, Math.cos(f.atkAim) * kb, Math.sin(f.atkAim) * kb - kb * 0.38, f.id, f.atk,
+            const way = w.pull ? -1 : 1;
+            this.damage(o, dmg, Math.cos(f.atkAim) * kb * way, Math.sin(f.atkAim) * kb * way - kb * 0.38, f.id, f.atk,
               { x: s.x + Math.cos(a) * reach * hit.s, y: s.y + Math.sin(a) * reach * hit.s });
             this.wear(f);
           }
@@ -593,12 +642,12 @@
             this.emit('clank', { x: p.body.position.x, y: p.body.position.y });
           }
           // Swinging a weapon at a projectile bats it back.
-          if (f.weapon) for (const b of this.shots) {
-            if (b.by === f.id || b.k === 'icicle') continue;
+          if (f.weapon && f.atk === f.weapon) for (const b of this.shots) {
+            if (b.by === f.id || b.k === 'icicle' || b.stuck || (b.k === 'ball' && b.mode === BALL.DRILL)) continue;
             const near = NR.segSeg(s.x, s.y, x1, y1, b.x, b.y, b.x + b.vx, b.y + b.vy);
             if (near.d > w.rad + 14) continue;
             const v = Math.hypot(b.vx, b.vy) * 1.1;
-            b.vx = Math.cos(f.atkAim) * v; b.vy = Math.sin(f.atkAim) * v; b.by = f.id; b.age = 0;
+            b.vx = Math.cos(f.atkAim) * v; b.vy = Math.sin(f.atkAim) * v; b.by = f.id; b.age = 0; b.mode = BALL.FLY; b.hits = []; b.loose = false;
             this.emit('parry', { x: b.x, y: b.y });
           }
         }
@@ -607,7 +656,7 @@
 
     /** Melee weapons break after a number of hits. */
     wear(f) {
-      if (!f.weapon || f.atk === 'kick') return;
+      if (!f.weapon || f.atk !== f.weapon) return; // kicks and bare fists cost nothing
       if (--f.ammo > 0) return;
       const p = this.hand(f);
       this.emit('break', { x: p.x, y: p.y, k: f.weapon });
@@ -615,6 +664,7 @@
     }
 
     stepHazards() {
+      if (this.locked) return; // nobody can dodge during the countdown
       for (const h of this.stage.hazards) {
         if (h.type === 'icicles') {
           if (!this.locked && this.tick % h.every === 0) {
@@ -643,6 +693,8 @@
             if (p.x + HALF_W < z.x || p.x - HALF_W > z.x + z.w || p.y + half < z.y || p.y - half > z.y + z.h) continue;
             f.hazardCd = 30;
             if (h.type === 'lava') this.damage(f, 34, (800 - p.x) * 0.008, -19, null, 'lava');
+            else if (h.type === 'geyser') this.damage(f, 11, (this.rand() - 0.5) * 5, -17, null, 'geyser');
+            else if (h.type === 'train') this.damage(f, 36, z.dir * 15, -12, null, 'train');
             else this.damage(f, 40, (this.rand() - 0.5) * 12, -11, null, 'laser');
           }
         }
@@ -652,6 +704,8 @@
           const inside = z.r ? Math.hypot(p.x - z.x, p.y - z.y) < z.r + 14 : p.x > z.x && p.x < z.x + z.w && p.y > z.y && p.y < z.y + z.h;
           if (!inside) continue;
           if (h.type === 'lava') { o.dead = true; this.emit('sizzle', { x: p.x, y: z.y }); }
+          else if (h.type === 'geyser') Body.setVelocity(o.body, { x: o.body.velocity.x, y: -11 });
+          else if (h.type === 'train') Body.setVelocity(o.body, { x: z.dir * 17, y: -7 });
           else if (z.r) {
             const dx = p.x - z.x, dy = p.y - z.y, d = Math.hypot(dx, dy) || 1;
             Body.setVelocity(o.body, { x: (dx / d) * 11, y: (dy / d) * 9 - 4 });
@@ -664,7 +718,7 @@
     // ------------------------------------------------------------ projectiles
 
     addShot(k, x, y, vx, vy, by, dmg, kb) {
-      const s = { id: this.nextId++, k, x, y, vx, vy, by, dmg, kb, age: 0, bounces: NR.SHOTS[k].bounces || 0, wait: 0 };
+      const s = { id: this.nextId++, k, x, y, vx, vy, by, dmg, kb, age: 0, bounces: NR.SHOTS[k].bounces || 0, wait: 0, mode: BALL.FLY, hits: [] };
       this.shots.push(s);
       return s;
     }
@@ -673,8 +727,11 @@
       for (const s of this.shots) {
         const d = NR.SHOTS[s.k];
         if (s.wait > 0) { s.wait--; continue; }
+        if (s.k === 'ball' && this.stepBall(s, d)) continue;
+        if (s.stuck) { this.stepStuck(s, d); continue; }
         if (++s.age > d.life) { s.dead = true; if (d.blast) this.blast(s, d); continue; }
         s.vy += d.grav;
+        if (s.k === 'flame') s.mode = s.age; // drawn larger as it burns out
         if (d.accel && Math.hypot(s.vx, s.vy) < 19) { s.vx *= d.accel; s.vy *= d.accel; }
         const x1 = s.x + s.vx, y1 = s.y + s.vy;
 
@@ -690,19 +747,35 @@
           if (h && h.t < t) { t = h.t; what = 'prop'; ref = p; wall = h; }
         }
         for (const f of this.fighters) {
-          if (f.st === ST.GONE || f.inv > 0) continue;
+          if (f.st === ST.GONE || f.inv > 0 || (s.k === 'ball' && f.st === ST.DEAD)) continue;
           if (f.id === s.by && (s.age < 10 || s.k !== 'disc')) continue;
+          if (d.pierce && s.hits.includes(f.id)) continue;
           const h = this.hullHit(f, s.x, s.y, x1, y1, 0);
           if (h.d <= d.r && h.s < t) { t = h.s; what = 'fighter'; ref = f; }
+        }
+        if (d.stick && s.vy > 0) for (const p of this.planks) {
+          const k = (p.y - s.y) / s.vy;
+          if (!p.gone && k >= 0 && k <= 1 && k < t && s.x + s.vx * k > p.x && s.x + s.vx * k < p.x + p.w) { t = k; what = 'plank'; ref = p; }
         }
         if (!what) { s.x = x1; s.y = y1; continue; }
 
         s.x += s.vx * t; s.y += s.vy * t;
+        if (what === 'fighter' && this.guarded(ref, s)) continue;
+        if (d.stick) {
+          const at = what === 'fighter' || what === 'prop' ? ref.body.position : what === 'plank' ? ref : { x: 0, y: 0 };
+          s.stuck = { what, ref, ox: s.x - at.x, oy: s.y - at.y };
+          s.mode = d.stick; s.vx = s.vy = 0;
+          this.emit('splat', { x: s.x, y: s.y });
+          continue;
+        }
         if (d.blast) { s.dead = true; this.blast(s, d); continue; }
         const v = Math.hypot(s.vx, s.vy) || 1;
-        if (what === 'fighter') {
-          s.dead = true;
-          const head = ref.st === ST.ACTIVE && s.y < ref.body.position.y - 17;
+        if (what === 'fighter' && s.k === 'ball') {
+          s.mode = BALL.DRILL; s.target = ref.id; s.age = 0; s.dir = Math.sign(s.vx) || 1;
+          s.ox = NR.clamp(s.x - ref.body.position.x, -14, 14); s.oy = NR.clamp(s.y - ref.body.position.y, -30, 30);
+        } else if (what === 'fighter') {
+          if (d.pierce) s.hits.push(ref.id); else s.dead = true;
+          const head = s.k !== 'flame' && ref.st === ST.ACTIVE && s.y < ref.body.position.y - 17;
           this.damage(ref, s.dmg * (head ? 1.5 : 1), (s.vx / v) * s.kb, (s.vy / v) * s.kb - s.kb * 0.25, s.by, head ? 'head' : s.k, { x: s.x, y: s.y });
         } else {
           if (what === 'prop') {
@@ -715,10 +788,121 @@
             s.vx -= 2 * dot * wall.nx; s.vy -= 2 * dot * wall.ny;
             s.x += wall.nx * 1.5; s.y += wall.ny * 1.5;
             this.emit('ping', { x: s.x, y: s.y });
-          } else { s.dead = true; this.emit('spark', { x: s.x, y: s.y, k: s.k }); }
+          } else if (s.k === 'ball') s.mode = BALL.RETURN;
+          else { s.dead = true; if (s.k !== 'flame') this.emit('spark', { x: s.x, y: s.y, k: s.k }); }
         }
       }
       this.shots = this.shots.filter((s) => !s.dead && s.x > -400 && s.x < C.W + 400 && s.y < C.KILL_Y && s.y > -900);
+
+      // Someone whose steel balls are all gone for good is simply empty-handed.
+      for (const f of this.fighters) if (f.weapon && NR.WEAPONS[f.weapon].returns && f.ammo <= 0 && !this.ballsOut(f)) f.weapon = null;
+    }
+
+    /** A sticky shot clinging to something, counting down. s.mode is the time left. */
+    stepStuck(s, d) {
+      const { what, ref, ox, oy } = s.stuck;
+      if (what === 'fighter' || what === 'prop') {
+        if (ref.st === ST.GONE) { s.dead = true; return; }
+        if (!ref.dead) { s.x = ref.body.position.x + ox; s.y = ref.body.position.y + oy; }
+      } else if (what === 'plank') { s.x = ref.x + ox; s.y = ref.y + oy; }
+      if (--s.mode <= 0) { s.dead = true; this.blast(s, d); }
+    }
+
+    /** A frying pan held toward a shot sends it back where it came from. */
+    guarded(f, s) {
+      const w = NR.WEAPONS[f.weapon], v = Math.hypot(s.vx, s.vy) || 1;
+      if (!w || !w.guard || f.st !== ST.ACTIVE || f.atk || ['ball', 'flame', 'icicle'].includes(s.k)) return false;
+      if ((Math.cos(f.aim) * s.vx + Math.sin(f.aim) * s.vy) / v > -0.55) return false;
+      const a = Math.atan2(-s.vy, -s.vx) + (this.rand() - 0.5) * 0.3;
+      s.vx = Math.cos(a) * v; s.vy = Math.sin(a) * v; s.by = f.id; s.age = 0; s.hits = [];
+      this.emit('parry', { x: s.x, y: s.y });
+      if (f.guardT !== this.tick) { // a whole scattergun blast costs one use
+        f.guardT = this.tick;
+        if (--f.ammo <= 0) { this.emit('break', { x: s.x, y: s.y, k: f.weapon }); f.weapon = null; }
+      }
+      return true;
+    }
+
+    /** How many of a fighter's steel balls are in the air and will come back. */
+    ballsOut(f) { return this.shots.filter((s) => s.k === 'ball' && s.by === f.id && !s.loose && !s.dead).length; }
+    recall(f) { for (const s of this.shots) if (s.k === 'ball' && s.by === f.id && s.mode === BALL.FLY) s.mode = BALL.RETURN; }
+
+    /** Knocked off your feet: one steel ball is lost, from the hand or else from the air. */
+    dropBall(f) {
+      if (f.ammo > 0) {
+        const s = this.shoulder(f), p = this.hand(f), at = this.rayBlocked(s.x, s.y, p.x, p.y) ? s : p;
+        f.ammo--;
+        const it = this.addItem('steel', at.x, at.y, 1);
+        Body.setVelocity(it.body, { x: f.body.velocity.x * 0.3 + (this.rand() - 0.5) * 5, y: -5 });
+        this.emit('ping', { x: at.x, y: at.y });
+        return;
+      }
+      const s = this.shots.find((q) => q.k === 'ball' && q.by === f.id && !q.loose && !q.dead);
+      if (s) { s.loose = true; if (s.mode === BALL.FLY) s.mode = BALL.RETURN; }
+    }
+
+    /** Pick up a lost steel ball while carrying the other. */
+    regainBall(f) {
+      const it = this.ballNear(f);
+      if (!it) return false;
+      f.ammo++;
+      if (--it.ammo <= 0) this.removeItem(it);
+      this.emit('catch', { id: f.id, x: it.body.position.x, y: it.body.position.y });
+      return true;
+    }
+    ballNear(f) {
+      if (f.ammo + this.ballsOut(f) >= NR.WEAPONS.steel.ammo) return null;
+      return this.items.find((i) => i.k === 'steel' && i.ammo > 0 && !(i.flying && i.by === f.id)
+        && Math.hypot(i.body.position.x - f.body.position.x, (i.body.position.y - f.body.position.y) * 0.8) < 62) || null;
+    }
+
+    /**
+     * The parts of a steel ball's trip that are not plain flight.
+     * @returns {boolean} true if the ball has been dealt with for this tick
+     */
+    stepBall(s, d) {
+      if (s.mode === BALL.FLY) {
+        if (s.age < d.life && s.y < C.KILL_Y - 120 && s.x > -220 && s.x < C.W + 220) { s.fx = s.x; s.fy = s.y; return false; }
+        s.mode = BALL.RETURN;
+      }
+
+      if (s.mode === BALL.DRILL) {
+        const t = this.fighter(s.target);
+        if (!t || t.st >= ST.DEAD || t.inv > 0) { s.mode = BALL.RETURN; return true; }
+        const w = NR.WEAPONS.steel, at = () => { s.x = t.body.position.x + s.ox; s.y = t.body.position.y + s.oy; return { x: s.x, y: s.y }; };
+        at(); s.age++;
+        if (s.age % d.every === 0 && s.age < d.drill) this.damage(t, w.dmg, s.dir * w.kb, -w.kb * 0.6, s.by, 'ball', at());
+        else if (s.age >= d.drill) {
+          // The twist: the spin passes into the body and whirls it away.
+          this.damage(t, d.twist.dmg, s.dir * d.twist.kb * 0.8, -d.twist.kb * 0.65, s.by, 'twist', at());
+          if (t.st !== ST.ACTIVE) Body.setAngularVelocity(t.body, s.dir * d.twist.spin);
+          s.hits = [t.id]; s.mode = BALL.RETURN; s.vx = -s.dir * 6; s.vy = -7;
+        }
+        return true;
+      }
+
+      // Coming back: home in on the thrower, straight through the scenery.
+      const f = this.fighter(s.by), held = f && f.st < ST.DEAD && NR.WEAPONS[f.weapon];
+      if (s.loose || !held || !held.returns || f.ammo >= held.ammo) { // nobody to return to: drop to the floor
+        const inside = this.solids.some((b) => s.x > b.x - 8 && s.x < b.x + b.w + 8 && s.y > b.y - 8 && s.y < b.y + b.h + 8);
+        const it = this.addItem('steel', inside ? s.fx : s.x, inside ? s.fy : s.y, 1);
+        Body.setVelocity(it.body, { x: NR.clamp(s.vx, -5, 5), y: NR.clamp(s.vy, -5, 3) });
+        s.dead = true;
+        return true;
+      }
+      const to = this.shoulder(f), dx = to.x - s.x, dy = to.y - s.y, dist = Math.hypot(dx, dy) || 1;
+      if (dist < 30) { s.dead = true; f.ammo++; this.emit('catch', { id: f.id, x: s.x, y: s.y }); return true; }
+      const v = Math.min(dist, 23);
+      s.vx = NR.lerp(s.vx, (dx / dist) * v, 0.2); s.vy = NR.lerp(s.vy, (dy / dist) * v, 0.2);
+      const x1 = s.x + s.vx, y1 = s.y + s.vy;
+      for (const o of this.fighters) {
+        if (o === f || o.st >= ST.DEAD || o.inv > 0 || s.hits.includes(o.id) || this.hullHit(o, s.x, s.y, x1, y1, 0).d > d.r) continue;
+        s.hits.push(o.id);
+        this.damage(o, d.back.dmg, Math.sign(s.vx) * d.back.kb, -d.back.kb * 0.4, s.by, 'ball', { x: s.x, y: s.y });
+      }
+      s.x = x1; s.y = y1;
+      if (!this.solids.some((b) => x1 > b.x - 8 && x1 < b.x + b.w + 8 && y1 > b.y - 8 && y1 < b.y + b.h + 8)) { s.fx = x1; s.fy = y1; }
+      return true;
     }
 
     blast(s, d) { this.explode(s.x, s.y, d.blast, s.dmg, s.kb, s.by); }
@@ -761,6 +945,7 @@
 
     throwWeapon(f, how) {
       const w = NR.WEAPONS[f.weapon], p = this.hand(f);
+      if (w.returns && f.ammo <= 0) { f.weapon = null; return; } // the balls are elsewhere
       const s = this.shoulder(f);
       if (this.rayBlocked(s.x, s.y, p.x, p.y)) { p.x = s.x; p.y = s.y; }
       const it = this.addItem(f.weapon, p.x, p.y, f.ammo);
@@ -819,8 +1004,9 @@
 
     /** Parachute in fresh weapons. */
     stepDrops() {
-      if (this.over || --this.nextDrop > 0 || this.items.length >= 7) return;
-      this.nextDrop = 150 + this.rand() * 130;
+      const crowd = Math.max(4, this.fighters.length); // more fighters, more weapons
+      if (this.over || --this.nextDrop > 0 || this.items.length >= crowd + 3) return;
+      this.nextDrop = (150 + this.rand() * 130) * 4 / crowd;
       let pick = this.rand() * NR.SPAWNABLE.reduce((n, k) => n + NR.WEAPONS[k].odds, 0);
       const k = NR.SPAWNABLE.find((id) => (pick -= NR.WEAPONS[id].odds) <= 0) || 'bat';
       const spots = [...this.solids, ...this.planks.filter((p) => !p.gone)];
@@ -910,9 +1096,9 @@
           ak: f.atk, at: f.atkT, aa: f.atkAim, g: f.ground, gx: f.gvx, lv: Math.max(0, f.lives),
           inv: f.inv, fu: f.fuse, cb: f.combo, kk: f.kickback, wl: f.wallT > 3 ? f.wallDir : 0, rs: f.respawn
         })),
-        i: this.items.map((i) => ({ id: i.id, k: i.k, x: i.body.position.x, y: i.body.position.y, a: i.body.angle, c: i.chute ? 1 : 0, fu: i.fuse, e: i.ammo <= 0 ? 1 : 0 })),
+        i: this.items.map((i) => ({ id: i.id, k: i.k, x: i.body.position.x, y: i.body.position.y, a: i.body.angle, c: i.chute ? 1 : 0, fu: i.fuse, e: i.ammo <= 0 ? 1 : 0, n: i.ammo })),
         p: this.props.map((p) => ({ id: p.id, k: p.kind, x: p.body.position.x, y: p.body.position.y, a: p.body.angle })),
-        b: this.shots.map((s) => ({ id: s.id, k: s.k, x: s.x, y: s.y, vx: s.vx, vy: s.vy })),
+        b: this.shots.map((s) => ({ id: s.id, k: s.k, x: s.x, y: s.y, vx: s.vx, vy: s.vy, m: s.mode })),
         // crumbling planks: -1 gone, otherwise how long they have been shaking
         pl: this.planks.map((p) => (p.gone ? -1 : p.shake))
       };
@@ -927,7 +1113,7 @@
       const b = f.body, r = (v) => Math.round(v * 1000) / 1000;
       return [r(b.position.x), r(b.position.y), r(b.velocity.x), r(b.velocity.y), r(b.angle), f.st, f.ground, r(f.gvx), r(f.gvy),
         f.coyote, f.jbuf, f.canCut ? 1 : 0, f.wallT, f.wallDir, f.drop, r(f.stun), f.getup, f.weapon, f.ammo === Infinity ? -1 : f.ammo,
-        f.atk, f.atkT, r(f.atkAim), f.cd, f.abuf, f.combo, f.comboT, f.prev, f.fc, f.plank ? this.planks.indexOf(f.plank) : -1];
+        f.atk, f.atkT, r(f.atkAim), f.cd, f.abuf, f.combo, f.comboT, f.prev, f.fc, f.plank ? this.planks.indexOf(f.plank) : -1, f.air];
     }
 
     importOwn(id, s) {
@@ -937,6 +1123,7 @@
       if (f.ammo === -1) f.ammo = Infinity;
       f.canCut = !!f.canCut;
       f.plank = s[28] >= 0 ? this.planks[s[28]] : null;
+      f.air = s[29];
       Body.setPosition(b, { x: s[0], y: s[1] });
       Body.setAngle(b, s[4]);
       Body.setVelocity(b, { x: s[2], y: s[3] });

@@ -32,12 +32,27 @@
       const play = NR.audio.play;
       switch (e.t) {
         case 'swing': play('swing', e.x); break;
-        case 'jump': play('jump', e.x); this.burst(5, e.x, e.y, { v: 2.4, size: 6, life: 18, g: -0.02, color: '#fff6e4', a: -Math.PI / 2, cone: 1.5 }); break;
+        case 'jump':
+          if (e.n === 2) { // second jump: a ring of air kicked downward
+            play('jump2', e.x);
+            const r = ctx.rig(e.id); if (r) r.tuck = 14;
+            for (let i = -3; i <= 3; i++) this.add({ x: e.x + i * 6, y: e.y, vx: i * 1.3, vy: 2.4 - Math.abs(i) * 0.5, size: 9, life: 16, g: 0, drag: 0.9, color: '#fff6e4' });
+            break;
+          }
+          play('jump', e.x); this.burst(5, e.x, e.y, { v: 2.4, size: 6, life: 18, g: -0.02, color: '#fff6e4', a: -Math.PI / 2, cone: 1.5 }); break;
+        case 'boing': play('boing', e.x); this.burst(7, e.x, e.y, { v: 5, size: 7, life: 18, g: 0.1, color: '#fff3dc', a: -Math.PI / 2, cone: 1.2 }); break;
+        case 'limp': play('limp', e.x); break;
+        case 'save': // a perfectly timed second jump
+          play('parry', e.x); this.rings.push({ x: e.x, y: e.y, r: 64, age: 0, life: 14 });
+          this.texts.push({ x: e.x, y: e.y - 58, vy: -1.4, s: 'Perfect!', age: 0, life: 50, size: 25, color: '#ffd23e' });
+          break;
+        case 'splat': play('splat', e.x); this.burst(6, e.x, e.y, { v: 4, size: 6, life: 18, color: '#fff6e4' }); break;
         case 'land': play('land', e.x); this.burst(6, e.x, e.y, { v: 3, size: 7, life: 18, g: -0.02, color: '#fff6e4', a: -Math.PI / 2, cone: 1.6 }); break;
         case 'hit': {
           const c = ctx.color(e.id), big = e.kb >= NR.C.RAGDOLL_KB, rig = ctx.rig(e.id);
-          if (rig) rig.flash = 5;
-          play(['blade', 'spear', 'saw'].includes(e.k) ? 'slice' : e.k === 'head' || e.k === 'bat' ? 'crack' : 'hit', e.x, Math.min(1, e.d / 30));
+          if (rig) rig.flash = e.k === 'flame' ? 2 : 5;
+          if (e.k === 'flame') { play('burn', e.x); this.burst(3, e.x, e.y, { v: 4, size: 9, life: 18, g: -0.15, color: '#ff8a1f' }); break; }
+          play(e.k === 'ball' ? 'grind' : e.k === 'twist' ? 'twist' : ['blade', 'spear', 'saw', 'stick', 'whip'].includes(e.k) ? 'slice' : e.k === 'pan' ? 'bong' : e.k === 'head' || e.k === 'bat' ? 'crack' : 'hit', e.x, Math.min(1, e.d / 30));
           this.burst(big ? 16 : 8, e.x, e.y, { v: big ? 11 : 7, size: big ? 8 : 6, life: 34, a: e.a, cone: 0.8, color: c, outline: true });
           this.rings.push({ x: e.x, y: e.y, r: big ? 40 : 22, age: 0, life: 10, star: true });
           this.bump(big ? 10 : 3 + e.d * 0.12);
@@ -45,7 +60,12 @@
           if (NR.settings.numbers && e.d > 1) this.texts.push({ x: e.x + rnd(-8, 8), y: e.y - 26, vy: -2.2, s: String(e.d), age: 0, life: 42, size: 18 + Math.min(20, e.d * 0.5), color: e.k === 'head' ? '#ffd23e' : '#fff' });
           break;
         }
+        case 'catch': play('catch', e.x); this.rings.push({ x: e.x, y: e.y, r: 20, age: 0, life: 9 }); break;
         case 'shot': {
+          if (e.k === 'steel') { play('spin', e.x); this.burst(4, e.x, e.y, { v: 6, size: 6, life: 12, g: 0, a: e.a, cone: 0.5, color: '#d6f5d0' }); break; }
+          if (e.k === 'torch') { play('flame', e.x); break; }
+          if (e.k === 'bow') { play('twang', e.x); break; }
+          if (e.k === 'mortar') { play('pop', e.x); this.burst(5, e.x, e.y, { v: 6, size: 8, life: 14, g: 0, a: e.a, cone: 0.5, color: '#fff6e4' }); this.bump(4); break; }
           play({ scatter: 'scatter', disc: 'disc', rocket: 'rocket' }[e.k] || 'shot', e.x);
           this.burst(e.k === 'scatter' ? 9 : 4, e.x, e.y, { v: 9, size: 9, life: 9, g: 0, a: e.a, cone: 0.35, color: '#ffe27a' });
           if (e.k !== 'disc' && e.k !== 'rocket') this.add({ x: e.x - Math.cos(e.a) * 20, y: e.y, vx: -Math.cos(e.a) * rnd(1, 3), vy: rnd(-5, -3), shape: 'box', size: 5, color: '#d99550', life: 40 });

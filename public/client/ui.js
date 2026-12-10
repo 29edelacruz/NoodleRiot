@@ -25,11 +25,11 @@
 
   const sound = (fn) => (e) => { NR.audio.play('ok'); fn(e); };
   const btn = (label, fn, cls = 'btn', extra = {}) => h('button', Object.assign({ class: cls, onclick: sound(fn) }, extra), label);
-  const back = (to) => h('button', { class: 'back', onclick: sound(() => ui.show(to)), 'data-back': to }, '‹ Back');
+  const back = (to, args) => h('button', { class: 'back', onclick: sound(() => ui.show(to, args)), 'data-back': to }, '‹ Back');
 
-  function portrait(slot, size = 66) {
+  function portrait(skin, size = 66) {
     const c = h('canvas', { width: size * 2, height: size * 2 }), g = c.getContext('2d');
-    g.scale(2, 2); NR.art.portrait(g, slot, size / 2 - 2, size / 2 + 5, size / 34);
+    g.scale(2, 2); NR.art.portrait(g, skin, size / 2, size / 2 + 8, size / 44);
     return c;
   }
 
@@ -60,27 +60,39 @@
   S.main = () => {
     const logo = h('canvas', { class: 'logo', width: 760, height: 316 });
     const menu = h('div', { class: 'menu' },
-      btn(['Local brawl', h('small', {}, '2–4 players on one PC, or you against bots')], () => ui.show('local'), ''),
-      btn(['Host online', h('small', {}, 'Run a server on this PC for friends')], () => ui.show('host'), ''),
-      btn(['Join online', h('small', {}, 'Connect to a friend’s server')], () => ui.show('join'), ''),
-      btn(['Settings', h('small', {}, 'Sound, controls, effects')], () => ui.show('settings'), ''),
+      btn(['Local brawl', h('small', {}, '2–8 fighters on one PC, or you against bots')], () => ui.show('local'), ''),
+      btn(['Host online', h('small', {}, 'Open your own lobby and run it')], () => ui.show('host'), ''),
+      btn(['Join online', h('small', {}, 'Pick a lobby on a server')], () => ui.show('join'), ''),
+      btn(['Skins', h('small', {}, 'Dress up your fighters')], () => ui.show('skins', { from: 'main' }), ''),
+      btn(['Settings', h('small', {}, 'Themes, controllers, keys, sound')], () => ui.show('settings'), ''),
       btn(['How to play', h('small', {}, 'Moves, weapons, stages')], () => ui.show('help'), ''));
     ui.animateLogo(logo);
     return h('section', { class: 'screen', style: { '--w': '520px' } }, logo, menu,
       h('p', { class: 'foot' }, 'Fullscreen: F11. Esc pauses.'));
   };
 
+  /** A button for something hard to take back: it only acts on a second press. */
+  function twice(label, ask, act, title) {
+    let sure = false;
+    const b = btn(label, () => {
+      if (sure) { act(); return; }
+      sure = true; b.textContent = ask;
+      setTimeout(() => { sure = false; b.textContent = label; }, 3000);
+    }, 'btn small', { title });
+    return b;
+  }
+
   // ---- player slots, shared by the local setup and the online lobby
 
   function slotCard(i, s, o) {
-    const look = NR.LOOKS[i], style = { '--c': look.color };
+    const skin = s && NR.skinOf(s), style = { '--c': skin ? skin.body : null };
     if (!s) {
       return h('div', { class: 'slot empty', style },
         h('div', { class: 'grow' }),
         o.emptyHint ? h('div', { class: 'hint' }, o.emptyHint) : null,
         o.canEdit ? btn('+ Bot', () => o.setBot(i, 'normal'), 'btn small') : null);
     }
-    const kids = [portrait(i), h('div', { class: 'name' }, s.name)];
+    const kids = [portrait(skin), h('div', { class: 'name' }, s.name)];
     if (s.bot) {
       kids.push(h('div', { class: 'sub' }, 'Computer'));
       kids.push(h('div', { class: 'grow' }));
@@ -91,10 +103,24 @@
       for (const t of s.tags || []) kids.push(h('span', { class: 'tag' }, t));
       kids.push(h('div', { class: 'sub', 'data-ping': s.pingId }, s.sub || ''));
       kids.push(h('div', { class: 'grow' }));
+      if (s.skinBtn) kids.push(s.skinBtn);
       if (s.extra) kids.push(s.extra);
+      if (s.promote) kids.push(twice('Make host', 'Really?', s.promote, 'Hands the lobby over: they pick the settings and start matches, and you no longer can.'));
       if (s.remove) kids.push(h('button', { class: 'x', title: 'Remove', onclick: sound(s.remove) }, '×'));
     }
     return h('div', { class: 'slot', style }, kids);
+  }
+
+  /** Cards in one row up to four, two rows beyond that. */
+  const slotGrid = (cards) => h('div', { class: 'slots' + (cards.length > 4 ? ' many' : ''), style: { '--cols': cards.length > 4 ? Math.ceil(cards.length / 2) : 4 } }, cards);
+
+  /** How many slots: 2 to 8, but never fewer than there are people. */
+  function sizePicker(size, onPick, canEdit = true, people = 0) {
+    const sizes = []; for (let n = NR.MIN_SLOTS; n <= NR.MAX_SLOTS; n++) sizes.push(n);
+    return h('div', { class: 'row sizes' }, h('span', {}, 'Player slots'), h('div', { class: 'chips' }, sizes.map((n) => h('button', {
+      class: 'chip' + (size === n ? ' on' : ''), 'aria-pressed': String(size === n), disabled: !canEdit || n < people || null,
+      onclick: sound(() => onPick(n))
+    }, String(n)))));
   }
 
   function stagePicker(current, onPick, canEdit) {
@@ -122,87 +148,125 @@
   // ---- local setup
 
   S.local = () => {
-    const L = NR.app.localSetup;
+    const L = NR.app.localSetup, skins = NR.app.localSkins();
     const keyHint = (d) => `${NR.input.deviceLabel(d)}: ${NR.input.keyName(NR.input.binds[d].attack)}`;
     const free = NR.input.KEYBOARDS.filter((d) => !L.slots.some((s) => s && s.device === d));
     const cards = L.slots.map((s, i) => {
       if (!s) return slotCard(i, null, {
         canEdit: true, setBot: (j, skill) => { L.slots[j] = { bot: skill }; ui.show('local'); },
-        emptyHint: h('span', {}, 'Press attack to join', h('br'), free.slice(0, 2).map(keyHint).join(' · ') || '', h('br'), 'or A on a gamepad')
+        emptyHint: h('span', {}, 'Press attack to join', h('br'), free.slice(0, 2).map(keyHint).join(' · ') || '', h('br'), `or ${NR.pads.buttonName(0)} on a controller`)
       });
-      if (s.bot) return slotCard(i, { bot: s.bot, name: NR.LOOKS[i].name }, { canEdit: true, setBot: (j, skill) => { L.slots[j] = skill ? { bot: skill } : null; ui.show('local'); } });
+      if (s.bot) return slotCard(i, { bot: s.bot, slot: i, skin: skins[i], name: NR.LOOKS[i].name }, { canEdit: true, setBot: (j, skill) => { L.slots[j] = skill ? { bot: skill } : null; ui.show('local'); } });
       const wasd = s.device === 'wasd';
       return slotCard(i, {
-        name: NR.LOOKS[i].name, tags: ['Player ' + (i + 1)], sub: NR.input.deviceLabel(s.device) + (wasd && s.mouse ? ' + mouse' : ''),
+        slot: i, skin: skins[i], name: NR.LOOKS[i].name, tags: ['Player ' + (i + 1)],
+        sub: NR.input.deviceLabel(s.device) + (wasd && s.mouse ? ' + mouse' : '') + (s.device.startsWith('pad') && !NR.pads.get(s.device) ? ' (not connected)' : ''),
+        skinBtn: btn('Skin', () => ui.show('skins', { from: 'local', player: i }), 'btn small'),
         extra: wasd ? btn(s.mouse ? 'Mouse aim: on' : 'Mouse aim: off', () => { s.mouse = !s.mouse; ui.show('local'); }, 'btn small') : null,
         remove: () => { L.slots[i] = null; ui.show('local'); }
       }, {});
     });
-    const count = L.slots.filter(Boolean).length;
+    const count = L.slots.filter(Boolean).length, people = L.slots.filter((s) => s && !s.bot).length;
     return h('section', { class: 'screen wide' },
       back('main'),
       h('h2', {}, 'Local brawl'),
-      h('p', {}, 'Each player presses their attack key or gamepad button to join. Fill gaps with bots, or play against bots alone.'),
-      h('div', { class: 'slots' }, cards),
+      h('p', {}, 'Each player presses their attack key, or a button on their controller, to join. Fill gaps with bots, or play against bots alone.'),
+      sizePicker(L.slots.length, (n) => { L.slots = NR.resizeSlots(L.slots, n); ui.show('local'); }, true, people),
+      slotGrid(cards),
       h('h3', {}, 'Stage'),
       stagePicker(L.stage, (id) => { L.stage = id; NR.app.previewStage(id); ui.show('local'); }, true),
       h('h3', {}, 'Rules'),
       rulesPicker(L.rules, (r) => { L.rules = r; ui.show('local'); }, true),
-      h('div', { class: 'row', style: { marginTop: '28px' } },
+      h('div', { class: 'row start' },
         btn('Fight!', () => NR.app.startLocal(), 'btn go', { disabled: count < 2 || null }),
         count < 2 ? h('span', { style: { color: 'var(--dim)' } }, 'Needs at least two fighters.') : null));
   };
 
-  /** Called every frame on the local setup screen, so devices can join. */
-  ui.pollJoins = () => {
-    if (ui.current !== 'local') return [];
-    const L = NR.app.localSetup, used = [];
-    for (const d of NR.input.joinPresses()) {
-      if (L.slots.some((s) => s && s.device === d)) continue;
-      let i = L.slots.findIndex((s) => !s);
-      if (i < 0) i = L.slots.findIndex((s) => s.bot);
-      if (i < 0) { toast('All four slots are taken by players.'); continue; }
-      L.slots[i] = { device: d, mouse: d === 'wasd' && !L.slots.some((s) => s && s.mouse) };
-      used.push(d); NR.audio.play('pickup');
-      toast(`${NR.LOOKS[i].name} joined on ${NR.input.deviceLabel(d)}`);
-    }
-    if (used.length) ui.show('local', null, true);
-    return used;
+  /** A device asks to join the local game. Returns false if it is already in. */
+  ui.join = (device) => {
+    const L = NR.app.localSetup;
+    if (L.slots.some((s) => s && s.device === device)) return false;
+    let i = L.slots.findIndex((s) => !s);
+    if (i < 0) i = L.slots.findIndex((s) => s.bot);
+    if (i < 0 && L.slots.length < NR.MAX_SLOTS) i = L.slots.length; // make room
+    if (i < 0) { toast('All eight slots are taken by players.'); return true; }
+    L.slots[i] = { device, mouse: device === 'wasd' && !L.slots.some((s) => s && s.mouse) };
+    NR.audio.play('pickup'); NR.pads.rumble(device, 0.3, 0.6, 120);
+    toast(`${NR.LOOKS[i].name} joined on ${NR.input.deviceLabel(device)}`);
+    ui.refresh();
+    return true;
   };
 
   // ---- hosting
 
+  /** Name and size of a new lobby. The returned element has .read(), giving the message to send. */
+  function lobbyForm() {
+    const st = NR.settings, sizes = h('div', {});
+    const input = h('input', { type: 'text', maxlength: 24, value: st.lobbyName || '', placeholder: 'Named after you', spellcheck: 'false', oninput: (e) => { st.lobbyName = e.target.value; NR.saveSettings(); } });
+    const draw = () => sizes.replaceChildren(sizePicker(st.lobbySize, (n) => { st.lobbySize = n; NR.saveSettings(); draw(); sizes.querySelector('.on').focus(); }));
+    draw();
+    const el = h('div', {}, h('label', { class: 'field', style: { maxWidth: '420px' } }, h('span', {}, 'Lobby name'), input), sizes);
+    el.read = () => ({ t: 'create', name: input.value, size: st.lobbySize });
+    return el;
+  }
+
   S.host = () => {
-    const el = h('section', { class: 'screen wide', style: { '--w': 'min(820px, 100vw)' } }, back('main'), h('h2', {}, 'Host online'), h('p', { class: 'lead' }, 'Checking for a server on this computer…'));
+    const el = h('section', { class: 'screen wide', style: { '--w': 'min(820px, 100vw)' } }, back('main'), h('h2', {}, 'Host online'), h('p', { class: 'lead' }, 'Looking for the server…'));
     NR.app.serverInfo().then((info) => {
-      if (ui.current !== 'host') return;
+      if (ui.current !== 'host' || !el.isConnected) return;
       el.replaceChildren(back('main'), h('h2', {}, 'Host online'));
-      if (info && info.host) {
-        const name = nameField();
-        el.append(
-          h('p', { class: 'lead' }, 'Your server is running. Friends join with one of these addresses:'),
-          ...(info.ips.length ? info.ips.map((ip, i) => h('div', { class: 'addr' }, h('code', {}, `${ip}:${info.port}`), i === 0 ? h('span', { style: { color: 'var(--dim)' } }, 'most likely') : null))
-            : [h('p', {}, 'No network found. Only this computer can join.')]),
-          h('p', {}, `They open http://${info.ips[0] || 'YOUR-IP'}:${info.port} in a browser, or use Join online and type the address. Over the internet, they use your public IP instead, after you forward TCP port ${info.port} on your router (README.md explains).`),
-          name,
-          h('div', { class: 'row' }, btn('Open lobby', () => NR.app.connect(location.host, name.querySelector('input').value), 'btn go')));
-      } else if (info) {
-        el.append(h('div', { class: 'note' }, h('p', {}, `This page comes from a server on another computer (${location.host}). Only the person sitting at that computer can host it. You can join it.`)),
-          btn('Join this server', () => ui.show('join'), 'btn go'));
+      if (info) {
+        const name = nameField(), form = lobbyForm(), open = (create) => NR.app.connect(location.host, name.querySelector('input').value, create);
+        el.append(h('p', { class: 'lead' }, info.host ? 'The server is running on this PC. Open a lobby here, and others can open theirs.' : 'Open your own lobby. You run it; the game itself runs on the PC you opened this page from.'),
+          name, form,
+          h('div', { class: 'row', style: { marginTop: '22px' } }, btn('Open lobby', () => open(form.read()), 'btn go'), btn('See all lobbies', () => open())),
+          h('h3', { style: { marginTop: '30px' } }, 'Invite people'));
+        const row = (a, note) => h('div', { class: 'addr' }, h('code', {}, a), note ? h('span', { style: { color: 'var(--dim)' } }, note) : null);
+        if (!info.host) el.append(h('p', {}, 'Others open the same address as you, then pick your lobby:'), row(`http://${location.host}`));
+        else if (!info.ips.length) el.append(h('p', {}, 'No network found. Only this computer can join.'));
+        else el.append(h('p', {}, 'On the same network, they open this address in a browser:'), ...info.ips.map((ip, i) => row(`http://${ip}:${info.port}`, i === 0 && info.ips.length > 1 ? 'most likely' : null)),
+          h('p', {}, `Over the internet, they use your public IP instead, after you forward TCP port ${info.port} on your router (README.md explains).`));
       } else {
         const port = 3000;
         el.append(
-          h('p', { class: 'lead' }, 'Playing online means running a small server on this PC. It takes a minute the first time.'),
+          h('p', { class: 'lead' }, 'Is a friend’s PC already running the server? Choose Join online, connect to it, and open your own lobby there.'),
+          h('p', {}, 'To run the server on this PC instead (takes a minute the first time):'),
           h('ol', { class: 'steps' },
             h('li', {}, 'Install Node.js (version 18 or newer) from ', h('a', { href: 'https://nodejs.org', target: '_blank', rel: 'noopener' }, 'nodejs.org'), ', if you have not already.'),
             h('li', {}, 'Open the game folder and double-click ', h('code', {}, 'start-host.bat'), ' (Windows) or run ', h('code', {}, './start-host.sh'), '. Or in a terminal: ', h('code', {}, 'npm install'), ' then ', h('code', {}, 'node server.js')),
             h('li', {}, 'If Windows Firewall asks, allow Node.js on private networks.'),
             h('li', {}, 'Open ', h('a', { href: `http://localhost:${port}/#host` }, `http://localhost:${port}`), ' and choose Host online again.')),
-          h('div', { class: 'row' }, h('a', { class: 'btn go', href: `http://localhost:${port}/#host`, style: { textDecoration: 'none' } }, 'Open localhost:3000'), btn('Check again', () => ui.show('host'))));
+          h('div', { class: 'row' }, btn('Join online', () => ui.show('join'), 'btn go'), h('a', { class: 'btn', href: `http://localhost:${port}/#host`, style: { textDecoration: 'none' } }, 'Open localhost:3000'), btn('Check again', () => ui.show('host'))));
       }
       ui.focusFirst();
     });
     return el;
+  };
+
+  // ---- choosing a lobby
+
+  S.rooms = () => {
+    const A = NR.app;
+    const closer = (r) => twice('Close', 'Really close?', () => A.conn.send({ t: 'close', id: r.id }), 'Sends everyone in it back to this list. Only you can, because the server is on this PC.');
+    const row = (r) => h('div', { class: 'room' },
+      h('b', { class: 'given' }, r.name),
+      h('span', {}, `Host: ${r.host} · ${r.people} of ${r.size} players · ${r.playing ? 'fighting now' : 'in the lobby'}`),
+      h('div', { class: 'row' },
+        A.owner ? closer(r) : null,
+        btn(r.playing || r.people >= r.size ? 'Watch' : 'Join', () => A.conn.send({ t: 'enter', id: r.id }), 'btn')));
+    return h('section', { class: 'screen wide', style: { '--w': 'min(820px, 100vw)' } },
+      h('button', { class: 'back', onclick: sound(() => A.leaveOnline()), 'data-back': 'leave' }, '‹ Disconnect'),
+      h('div', { class: 'row spread' }, h('h2', {}, 'Lobbies'), A.shareText ? h('code', {}, A.shareText) : null),
+      h('p', {}, A.rooms.length ? 'Join one, or open your own and run it. If a match is on, you watch until the next one.' : 'Nobody has opened a lobby yet. Open one and it shows up here for everyone connected.'),
+      h('div', { class: 'rooms' }, A.rooms.map(row)),
+      h('div', { class: 'row', style: { marginTop: '22px' } }, btn('Open a lobby', () => ui.show('newroom'), 'btn go')));
+  };
+
+  S.newroom = () => {
+    const form = lobbyForm();
+    return h('section', { class: 'screen', style: { '--w': 'min(640px, 100vw)' } }, back('rooms'), h('h2', {}, 'Open a lobby'),
+      h('p', {}, 'You are its host: you choose the stage, rules and bots, and start the matches.'), form,
+      h('div', { class: 'row', style: { marginTop: '22px' } }, btn('Open lobby', () => NR.app.createLobby(form.read()), 'btn go')));
   };
 
   function nameField() {
@@ -228,14 +292,14 @@
     };
     return h('section', { class: 'screen', style: { '--w': 'min(640px, 100vw)' } },
       back('main'), h('h2', {}, 'Join online'),
-      h('p', {}, 'Ask the host for their address. It is shown on their Host online screen and in their server window.'),
+      h('p', {}, served ? 'Connect to see the open lobbies. Join one, or open your own.' : 'Ask for the address of the PC running the server. It is shown there on the Host online screen and in the server window.'),
       opts.error ? h('div', { class: 'note bad' }, h('p', {}, opts.error)) : null,
       name,
-      h('label', { class: 'field' }, h('span', {}, 'Host address (port 3000 unless they said otherwise)'), addr),
+      h('label', { class: 'field' }, h('span', {}, 'Server address (port 3000 unless they said otherwise)'), addr),
       h('div', { class: 'row' }, btn('Connect', go, 'btn go')),
       status,
       h('h3', {}, 'Not connecting?'),
-      h('p', {}, 'On the same network: check the address and that the host allowed Node.js through their firewall. Over the internet: the host must forward the port on their router and give you their public IP.'));
+      h('p', {}, 'On the same network: check the address and that the PC running the server allows Node.js through its firewall. Over the internet: its owner must forward the port on their router and give you their public IP.'));
   };
 
   // ---- online lobby
@@ -257,26 +321,30 @@
     const send = (o) => NR.app.conn.send(o);
     const cards = L.slots.map((s, i) => {
       const o = { canEdit: isHost && !L.playing, setBot: (slot, bot) => send({ t: 'setup', slot, bot }), emptyHint: 'Open slot' };
-      if (!s || s.bot) return slotCard(i, s, o);
+      if (!s || s.bot) return slotCard(i, s && { ...s, slot: i }, o);
       return slotCard(i, {
-        name: s.name, tags: [s.id === me ? 'You' : null, s.id === L.hostId ? 'Host' : null].filter(Boolean),
+        slot: i, skin: s.skin, name: s.name,
+        skinBtn: s.id === me ? btn('Change skin', () => ui.show('skins', { from: 'lobby', player: 0, slot: i }), 'btn small') : null,
+        tags: [s.id === me ? 'You' : null, s.id === L.hostId ? 'Host' : null].filter(Boolean),
         sub: s.id === me ? '' : pingText(s), pingId: s.id === me ? null : s.id,
+        promote: isHost && s.id !== me && !L.playing ? () => send({ t: 'promote', id: s.id }) : null,
         remove: isHost && s.id !== me && !L.playing ? () => send({ t: 'kick', id: s.id }) : null
       }, o);
     });
     const seated = L.slots.some((s) => s && s.id === me), n = L.slots.filter(Boolean).length;
     return h('section', { class: 'screen wide' },
-      h('button', { class: 'back', onclick: sound(() => NR.app.leaveOnline()), 'data-back': 'leave' }, '‹ Leave'),
-      h('div', { class: 'row spread' }, h('h2', {}, 'Lobby'), NR.app.shareText ? h('code', {}, NR.app.shareText) : null),
-      h('p', {}, isHost ? 'You are the host: pick the stage and rules, add bots, then start.' : 'The host picks the stage and rules and starts the match.'),
+      h('button', { class: 'back', onclick: sound(() => NR.app.leaveLobby()), 'data-back': 'leave' }, '‹ All lobbies'),
+      h('div', { class: 'row spread' }, h('h2', { class: 'given' }, L.name), NR.app.shareText ? h('code', {}, NR.app.shareText) : null),
+      h('p', {}, isHost ? 'You are the host: pick the slots, stage and rules, add bots, then start.' : 'The host picks the slots, stage and rules, and starts the match.'),
       !seated ? h('div', { class: 'note' }, h('p', {}, 'The lobby is full, so you are watching. You get a slot when one frees up.')) : null,
       L.watching.length ? h('p', {}, `Watching: ${L.watching.join(', ')}`) : null,
-      h('div', { class: 'slots' }, cards),
+      sizePicker(L.slots.length, (size) => send({ t: 'setup', size }), isHost && !L.playing, L.slots.filter((s) => s && !s.bot).length),
+      slotGrid(cards),
       h('h3', {}, 'Stage'),
       stagePicker(L.stage, (id) => send({ t: 'setup', stage: id }), isHost && !L.playing),
       h('h3', {}, 'Rules'),
       rulesPicker(L.rules, (rules) => send({ t: 'setup', rules }), isHost && !L.playing),
-      h('div', { class: 'row', style: { marginTop: '28px' } },
+      h('div', { class: 'row start' },
         L.playing ? h('p', { class: 'lead' }, 'A match is in progress. You will see it shortly.')
           : isHost ? [btn('Start match', () => send({ t: 'start' }), 'btn go', { disabled: n < 2 || null }), n < 2 ? h('span', { style: { color: 'var(--dim)' } }, 'Needs two fighters: wait for a friend or add a bot.') : null]
             : h('p', { class: 'lead' }, 'Waiting for the host to start…')));
@@ -297,33 +365,153 @@
     toggle('Screen shake', 'shake'),
     toggle('Damage numbers', 'numbers'),
     toggle('Show frame rate and ping', 'fps'),
-    h('div', { class: 'set' }, h('span', {}, 'Keys'), btn('Change controls', () => ui.show('controls', opts))));
+    h('div', { class: 'set' }, h('span', {}, 'Theme'), btn(themeName(), () => ui.show('themes', opts))),
+    h('div', { class: 'set' }, h('span', {}, 'Controllers'), btn('Set up', () => ui.show('pads', opts))),
+    h('div', { class: 'set' }, h('span', {}, 'Keyboard'), btn('Change keys', () => ui.show('controls', opts))));
+
+  // ---- themes
+
+  const themeName = () => (Object.hasOwn(NR.THEMES, NR.settings.theme) ? NR.THEMES[NR.settings.theme].name : 'Custom');
+
+  S.themes = (opts = {}) => {
+    const st = NR.settings, cur = NR.currentTheme();
+    const use = (id) => { st.theme = id; NR.saveSettings(); NR.applyTheme(); ui.refresh(); };
+    // Touching any colour turns the current theme into your own.
+    const tweak = (k, v) => { st.customTheme = { ...NR.currentTheme(), [k]: v }; st.theme = 'custom'; NR.saveSettings(); NR.applyTheme(); };
+    const card = (id, t, name) => h('button', { class: 'theme' + (st.theme === id ? ' on' : ''), 'aria-pressed': String(st.theme === id), style: { background: t.panel, color: t.text }, onclick: sound(() => use(id)) },
+      h('b', {}, name), h('i', { style: { background: t.accent } }), h('i', { style: { background: t.accent2 } }));
+    const color = (k, label) => h('label', { class: 'set' }, h('span', {}, label), h('input', { type: 'color', value: cur[k], oninput: (e) => tweak(k, e.target.value), onchange: () => ui.refresh() }));
+    return h('section', { class: opts.inGame ? 'screen center' : 'screen', style: { '--w': 'min(680px, 100vw)', width: opts.inGame ? 'min(640px, 94vw)' : null } },
+      back('settings', opts), h('h2', {}, 'Themes'),
+      h('p', {}, 'Changes the menus, the health bars and the arenas on your own screen.'),
+      h('div', { class: 'themes' }, Object.entries(NR.THEMES).map(([id, t]) => card(id, t, t.name)), st.customTheme ? card('custom', NR.cleanTheme(st.customTheme), 'Custom') : null),
+      h('h3', {}, 'Make it yours'),
+      color('panel', 'Background'), color('text', 'Text'), color('accent', 'Highlights and buttons'), color('accent2', 'Second colour'),
+      NR.theme.text !== cur.text ? h('p', { style: { marginTop: '10px' } }, 'That text colour is hard to read on this background, so a clearer one is used.') : null,
+      h('h3', {}, 'Arenas'),
+      h('div', { class: 'chips' }, Object.entries(NR.ARENAS).map(([id, a]) => h('button', { class: 'chip' + (cur.arena === id ? ' on' : ''), onclick: sound(() => { tweak('arena', id); ui.refresh(); }) }, a.name))));
+  };
+
+  // ---- skins
+
+  let model = null; // the figure in the skin editor; kept between redraws so that it keeps running
+  function skinModel(getSkin) {
+    const c = h('canvas', { class: 'model', width: 520, height: 640 }), g = c.getContext('2d');
+    if (!model) {
+      const f = { x: 0, y: 0, a: 0, vx: 0, vy: 0, gx: 0, g: 1, st: NR.ST.ACTIVE, aim: 0, fc: 1, w: null, am: 0, ak: null, at: 0, aa: 0, cb: 0, kk: 0, wl: 0, fu: 0, inv: 0, skin: getSkin() };
+      model = { f, rig: new NR.Rig(f), t: 0 };
+    }
+    let last = performance.now(), acc = 0;
+    const draw = (now) => {
+      if (!c.isConnected) return;
+      requestAnimationFrame(draw);
+      const { f, rig } = model;
+      f.skin = getSkin();
+      acc = NR.clamp(acc + now - last, 0, 100); last = now;
+      for (; acc >= NR.C.DT; acc -= NR.C.DT) {
+        const beat = ++model.t % 420, hop = ((beat - 350) / 44) * Math.PI, air = beat > 350 && beat < 394; // stand, run, hop
+        f.vx = beat > 120 && beat < 330 ? Math.min(6, f.vx + 0.4) : f.vx * 0.85;
+        f.vy = air ? -Math.cos(hop) * 9 : 0; f.y = air ? -Math.sin(hop) * 40 : 0; f.g = air ? 0 : 1;
+        f.aim = Math.sin(model.t * 0.02) * 0.35;
+        rig.step(f, null);
+      }
+      g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, c.width, c.height);
+      g.setTransform(4.6, 0, 0, 4.6, 260, 420);
+      g.fillStyle = NR.theme.line; g.beginPath(); g.ellipse(0, 38, 30 + f.y * 0.25, 4.5, 0, 0, 7); g.fill();
+      NR.art.fighter(g, f, rig, model.t);
+    };
+    requestAnimationFrame(draw);
+    return c;
+  }
+
+  /** o: { from: 'main' | 'local' | 'lobby', player: 0..3, slot: lobby slot, whose default applies } */
+  S.skins = (o = {}) => {
+    const player = o.player || 0, slot = o.from === 'lobby' ? o.slot : player;
+    const skin = () => NR.cleanSkin(NR.settings.skins[player], slot), cur = skin();
+    const set = (part) => NR.app.setSkin(player, part && { ...skin(), ...part });
+    const pick = (part) => sound(() => { set(part); ui.refresh(); });
+    const colors = (key, label) => [h('h3', {}, label), h('div', { class: 'swatches' },
+      NR.SKINS.colors.map((c) => h('button', { class: 'swatch' + (cur[key] === c ? ' on' : ''), style: { background: c }, 'aria-label': `${label} ${c}`, 'aria-pressed': String(cur[key] === c), onclick: pick({ [key]: c }) })),
+      h('input', { type: 'color', value: cur[key], title: 'Any colour', 'aria-label': `${label}: any colour`, oninput: (e) => set({ [key]: e.target.value }), onchange: () => ui.refresh() }))];
+    const chips = (key, label, list) => [h('h3', {}, label), h('div', { class: 'chips' },
+      Object.entries(list).map(([id, name]) => h('button', { class: 'chip' + (cur[key] === id ? ' on' : ''), 'aria-pressed': String(cur[key] === id), onclick: pick({ [key]: id }) }, name)))];
+    return h('section', { class: 'screen wide' },
+      back(o.from || 'main'), h('h2', {}, o.from === 'lobby' ? 'Your skin' : 'Skins'),
+      o.from === 'lobby' ? h('p', {}, 'Everyone in the lobby sees your changes straight away.')
+        : [h('div', { class: 'chips' }, NR.LOOKS.map((_, i) => h('button', { class: 'chip' + (i === player ? ' on' : ''), onclick: sound(() => ui.show('skins', { ...o, player: i })) }, `Player ${i + 1}`))),
+          h('p', { style: { marginTop: '10px' } }, player === 0 ? 'This is also the skin you wear online, where everyone sees it.' : `For player ${player + 1} in local games.`)],
+      h('div', { class: 'dresser' },
+        h('div', { class: 'stand' }, skinModel(skin),
+          h('div', { class: 'row' }, btn('Surprise me', () => { set(NR.randomSkin()); ui.refresh(); }), btn('Default', () => { set(null); ui.refresh(); }))),
+        h('div', {}, colors('body', 'Body'), colors('accent', 'Second colour'), chips('hat', 'Headgear', NR.SKINS.hats), chips('eyes', 'Eyes', NR.SKINS.eyes), chips('pattern', 'Outfit', NR.SKINS.patterns),
+          h('p', { style: { marginTop: '14px' } }, 'Very dark body colours are lightened, so nobody can hide in the shadows.'))));
+  };
+
+  // ---- controllers
+
+  S.pads = (opts = {}) => {
+    const P = NR.pads, list = P.list(), why = P.reason();
+    const row = (a) => h('div', { class: 'set' }, h('span', {}, P.ACTIONS[a]), h('button', { class: 'btn bind', onclick: sound((e) => {
+      if (!P.list().length) { toast('Connect a controller and press a button on it first.'); return; }
+      if (ui.capture) { ui.refresh(); return; }
+      e.currentTarget.textContent = 'Press a button…'; e.currentTarget.classList.add('listening');
+      ui.capture = (i) => { P.bind(a, i); NR.audio.play('ok'); ui.refresh(); };
+    }) }, P.bindName(a)));
+    const test = (device) => {
+      if (!NR.settings.rumble) toast('Rumble is switched off below.');
+      else if (!P.rumble(device, 0.8, 0.8, 350)) toast('This controller or browser has no rumble.');
+    };
+    return h('section', { class: opts.inGame ? 'screen center' : 'screen', style: { '--w': 'min(640px, 100vw)', width: opts.inGame ? 'min(600px, 94vw)' : null } },
+      back('settings', opts), h('h2', {}, 'Controllers'),
+      why ? h('div', { class: 'note bad' }, h('p', {}, why))
+        : list.length ? list.map(({ device, pad }) => h('div', { class: 'padrow' }, h('b', {}, NR.input.deviceLabel(device)), h('span', {}, P.padName(pad)), btn('Test rumble', () => test(device), 'btn small'), h('em', { 'data-pad': device })))
+          : h('div', { class: 'note' }, h('p', {}, 'Plug in or pair up to four controllers, then press any button on each so the browser notices it.')),
+      h('h3', {}, 'Buttons'),
+      Object.keys(P.ACTIONS).map(row),
+      h('p', { style: { marginTop: '12px' } }, 'Left stick or d-pad moves, d-pad up also jumps, and the right stick aims freely.'),
+      h('div', { class: 'set' }, h('span', {}, 'Stick dead zone'), h('input', { type: 'range', min: 0.05, max: 0.6, step: 0.05, value: NR.settings.deadzone, 'aria-label': 'Stick dead zone', oninput: (e) => { NR.settings.deadzone = Number(e.target.value); NR.saveSettings(); } })),
+      h('p', { style: { marginTop: '8px' } }, 'Raise it if your fighter moves or aims by itself.'),
+      toggle('Rumble', 'rumble'),
+      h('div', { class: 'row', style: { marginTop: '18px' } }, btn('Reset buttons', () => { P.reset(); ui.refresh(); })));
+  };
+
+  /** Live read-out of what each controller is doing, on the controller screen. */
+  ui.showPads = (pads) => {
+    if (ui.current !== 'pads') return;
+    for (const { device, pad } of pads) {
+      const el = root.querySelector(`[data-pad="${device}"]`);
+      if (!el) continue;
+      const L = NR.pads.stick(pad, 0), R = NR.pads.stick(pad, 2);
+      const text = [...pad.buttons.map((b, i) => (NR.pads.held(pad, i) ? NR.pads.buttonName(i, device) : null)), L.d ? 'Left stick' : null, R.d ? 'Right stick' : null].filter(Boolean).join(', ') || 'Ready';
+      if (el.textContent !== text) el.textContent = text;
+    }
+  };
 
   S.controls = (opts = {}) => {
     let listening = null;
     const table = h('table', { class: 'keys' },
       h('tr', {}, h('th', {}, ''), NR.input.KEYBOARDS.map((d) => h('th', {}, NR.input.deviceLabel(d)))),
-      NR.input.ACTIONS.map((a) => h('tr', {}, h('td', {}, a[0].toUpperCase() + a.slice(1)),
+      NR.input.ACTIONS.map((a) => h('tr', {}, h('td', {}, NR.input.ACTION_LABELS[a]),
         NR.input.KEYBOARDS.map((d) => h('td', {}, h('button', {
           onclick: (e) => {
             if (listening) listening.classList.remove('listening');
             listening = e.currentTarget; listening.classList.add('listening'); listening.textContent = 'press…';
             const capture = (k) => {
               k.preventDefault(); k.stopPropagation();
-              removeEventListener('keydown', capture, true);
+              ui.stopListening();
               if (k.code !== 'Escape') NR.input.bind(d, a, k.code);
               ui.show('controls', opts);
             };
+            if (ui.stopListening) ui.stopListening();
+            ui.stopListening = () => { removeEventListener('keydown', capture, true); ui.stopListening = null; };
             addEventListener('keydown', capture, true);
           }
         }, NR.input.keyName(NR.input.binds[d][a])))))));
     return h('section', { class: opts.inGame ? 'screen center' : 'screen', style: { '--w': '680px', width: opts.inGame ? 'min(680px, 94vw)' : null } },
-      back('settings'), h('h2', {}, 'Controls'),
+      back('settings', opts), h('h2', {}, 'Keyboard'),
       h('p', {}, 'Click a key to change it. Mouse aim (on WASD) adds: aim with the mouse, left click attacks, right click grabs, Space jumps.'),
       table,
-      h('h3', {}, 'Gamepads'),
-      h('p', {}, 'Left stick or d-pad to move. A or LB jumps, X or RT attacks, B, Y, RB or LT grabs and throws. Right stick aims freely. Start pauses.'),
-      h('div', { class: 'row' }, btn('Reset to defaults', () => { NR.input.resetBinds(); ui.show('controls', opts); })));
+      h('div', { class: 'row', style: { marginTop: '16px' } }, btn('Reset to defaults', () => { NR.input.resetBinds(); ui.show('controls', opts); })));
   };
 
   S.help = () => h('section', { class: 'screen', style: { '--w': 'min(700px, 100vw)' } },
@@ -332,15 +520,19 @@
     h('h3', {}, 'Moves'),
     h('dl', { class: 'moves' },
       h('dt', {}, 'Jump'), h('dd', {}, 'Hold for higher. Jump off walls, too.'),
-      h('dt', {}, 'Down'), h('dd', {}, 'Drop through thin platforms; fall faster.'),
+      h('dt', {}, 'Second jump'), h('dd', {}, 'Jump again in mid-air, not quite as high. You get it back when you land.'),
+      h('dt', {}, 'Perfect jump'), h('dd', {}, 'Make that second jump just before someone hits you: it still hurts, but you are only nudged instead of knocked over.'),
+      h('dt', {}, 'Down'), h('dd', {}, 'Drop through thin platforms; fall faster; land softly on a bouncy awning.'),
       h('dt', {}, 'Attack'), h('dd', {}, 'Punch (the third punch in a row hits hard), swing or fire what you hold. An empty gun gets thrown.'),
       h('dt', {}, 'Grab'), h('dd', {}, 'Pick up a weapon. Holding one: throw it. Down + grab: drop it. Empty-handed with nothing nearby: kick, which knocks people flat.'),
+      h('dt', {}, 'Go limp'), h('dd', {}, `Flop on purpose, and hold to stay down. WASD: ${NR.input.keyName(NR.input.binds.wasd.limp)}. Arrow keys: ${NR.input.keyName(NR.input.binds.arrows.limp)}. Controller: ${NR.pads.bindName('limp')}.`),
       h('dt', {}, 'Aim'), h('dd', {}, 'Keyboard players aim with the direction keys and snap toward nearby enemies. Mouse and right stick aim freely.')),
     h('h3', {}, 'Tips'),
     h('dl', { class: 'moves' },
       h('dt', {}, 'Hurt = light'), h('dd', {}, 'The less health you have, the further hits send you.'),
-      h('dt', {}, 'Bat it back'), h('dd', {}, 'Swing a melee weapon at a bullet, disc or rocket to send it back.'),
+      h('dt', {}, 'Bat it back'), h('dd', {}, 'Swing a melee weapon at a bullet, disc or rocket to send it back. A Frying Pan does it just by being pointed at them.'),
       h('dt', {}, 'Breakables'), h('dd', {}, 'Crates can be knocked into people. Red barrels explode.'),
+      h('dt', {}, 'Steel balls'), h('dd', {}, 'Rare. You carry two. A thrown ball ricochets, drills into whoever it hits, whirls them off their feet and spins back to your hand. Grab calls it back early. With both away, you fight with your fists. Each time a hit knocks you over you drop one; grab it again before someone else does.'),
       h('dt', {}, 'Bombs'), h('dd', {}, 'A thrown bomb can be picked up and thrown back, if you are quick.')),
     h('h3', {}, 'Weapons'),
     h('p', {}, NR.SPAWNABLE.map((k) => NR.WEAPONS[k].name).join(' · ')));
@@ -357,25 +549,25 @@
         !online ? btn('Restart match', () => NR.app.startLocal(), '') : null,
         btn('Settings', () => ui.show('settings', { inGame: true }), ''),
         isHost ? btn('End match for everyone', () => NR.app.conn.send({ t: 'stop' }), '') : null,
-        btn(online ? 'Leave server' : 'Quit to menu', () => (online ? NR.app.leaveOnline() : NR.app.quit()), '')));
+        btn(online ? 'Leave lobby' : 'Quit to menu', () => (online ? NR.app.leaveLobby() : NR.app.quit()), '')));
   };
 
   S.results = ({ result, info, online }) => {
-    const win = info.roster.find((r) => r.id === result.winner);
+    const win = info.roster.find((r) => r.id === result.winner), tint = (r) => NR.legible(NR.skinOf(r).body, 3);
     const rows = [...info.roster].sort((a, b) => (b.id === result.winner) - (a.id === result.winner) || result.stats[b.id].wins - result.stats[a.id].wins || result.stats[b.id].kos - result.stats[a.id].kos);
-    return h('section', { class: 'screen center', style: { borderTopColor: win ? NR.LOOKS[win.slot].color : null } },
-      h('div', { class: 'podium' }, win ? portrait(win.slot, 96) : null,
-        h('div', {}, h('h2', { style: { color: win ? NR.LOOKS[win.slot].color : null } }, win ? `${win.name} wins!` : 'No winner'),
+    return h('section', { class: 'screen center', style: { borderTopColor: win ? tint(win) : null } },
+      h('div', { class: 'podium' }, win ? portrait(NR.skinOf(win), 96) : null,
+        h('div', {}, h('h2', { style: { color: win ? tint(win) : null } }, win ? `${win.name} wins!` : 'No winner'),
           h('p', {}, `${result.rounds} ${result.rounds === 1 ? 'round' : 'rounds'} · ${info.rules.mode === 'lives' ? `${info.rules.target} lives` : `first to ${info.rules.target}`}`))),
       h('table', { class: 'results' },
         h('tr', {}, h('th', {}, ''), h('th', {}, info.rules.mode === 'rounds' ? 'Rounds' : ''), h('th', {}, 'KOs'), h('th', {}, 'Damage'), h('th', {}, 'Self-KOs')),
         rows.map((r) => {
           const s = result.stats[r.id];
-          return h('tr', { style: { '--c': NR.LOOKS[r.slot].color } }, h('td', {}, h('span', {}), r.name + (r.bot ? ' (bot)' : '')),
+          return h('tr', { style: { '--c': tint(r) } }, h('td', {}, h('span', {}), r.name + (r.bot ? ' (bot)' : '')),
             h('td', {}, info.rules.mode === 'rounds' ? String(s.wins) : ''), h('td', {}, String(s.kos)), h('td', {}, String(s.dealt)), h('td', {}, String(s.falls)));
         })),
       h('div', { class: 'row' }, online
-        ? [btn('Back to lobby', () => NR.app.toLobby(), 'btn go'), btn('Leave', () => NR.app.leaveOnline())]
+        ? [btn('Back to lobby', () => NR.app.toLobby(), 'btn go'), btn('Leave lobby', () => NR.app.leaveLobby())]
         : [btn('Rematch', () => NR.app.startLocal(), 'btn go'), btn('Change setup', () => NR.app.quit('local')), btn('Main menu', () => NR.app.quit())]));
   };
 
@@ -389,7 +581,8 @@
     const redraw = !!root.firstChild && name === ui.current;
     const focusIndex = keepFocus || redraw ? [...root.querySelectorAll('button, input')].indexOf(document.activeElement) : -1;
     const scroll = redraw ? root.firstChild.scrollTop : 0;
-    ui.current = name; ui.args = args;
+    ui.current = name; ui.args = args; ui.capture = null;
+    if (ui.stopListening) ui.stopListening();
     if (ui.logoTimer) cancelAnimationFrame(ui.logoTimer);
     root.replaceChildren(S[name](args || undefined));
     if (redraw) root.firstChild.classList.add('still'); // only slide in when first opened
@@ -399,7 +592,10 @@
     else ui.focusFirst();
   };
 
-  ui.hide = () => { ui.current = null; root.replaceChildren(); if (ui.logoTimer) cancelAnimationFrame(ui.logoTimer); };
+  /** Redraw the current screen, e.g. after a setting changed. */
+  ui.refresh = () => ui.show(ui.current, ui.args, true);
+
+  ui.hide = () => { ui.current = ui.args = ui.capture = null; root.replaceChildren(); if (ui.logoTimer) cancelAnimationFrame(ui.logoTimer); };
 
   ui.focusFirst = () => {
     // Do not pop up on-screen keyboards or steal typing; focus the first real choice.
@@ -420,11 +616,12 @@
     return s.offsetWidth - 40;
   };
 
-  /** Move focus with arrow keys or a gamepad, to the nearest control in that direction. */
+  /** Move focus with arrow keys or a controller, to the nearest control in that direction. */
   ui.nav = (dx, dy) => {
     const all = [...root.querySelectorAll('button:not(:disabled), input, a.btn')].filter((e) => e.offsetParent);
     if (!all.length) return;
     const cur = document.activeElement;
+    if (dx && cur.type === 'range') { if (dx > 0) cur.stepUp(); else cur.stepDown(); cur.dispatchEvent(new Event('input')); NR.audio.play('move'); return; }
     if (!all.includes(cur)) { all[0].focus(); return; }
     const a = cur.getBoundingClientRect(), ax = a.left + a.width / 2, ay = a.top + a.height / 2;
     let best = null, bd = Infinity;
@@ -446,8 +643,8 @@
       if (!c.isConnected) { ui.logoTimer = requestAnimationFrame(draw); if (ui.current !== 'main') cancelAnimationFrame(ui.logoTimer); return; }
       g.clearRect(0, 0, c.width, c.height);
       const s = t / 1000;
-      NR.art.logoLine(g, 'NOODLE', 24, 26, 8.4, '#ffc21a', s);
-      NR.art.logoLine(g, 'RIOT', 24, 178, 8.4, '#ff4b3e', s + 2);
+      NR.art.logoLine(g, 'NOODLE', 24, 26, 8.4, NR.theme.accent, s);
+      NR.art.logoLine(g, 'RIOT', 24, 178, 8.4, NR.theme.accent2, s + 2);
       NR.art.weapon(g, 'bat', 560, 236, -0.6 + Math.sin(s * 2.1) * 0.12, { scale: 2.1, center: true });
       ui.logoTimer = requestAnimationFrame(draw);
     };

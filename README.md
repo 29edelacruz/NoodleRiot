@@ -1,6 +1,6 @@
 # Noodle Riot
 
-A chaotic physics brawler for 2–4 stick figures with springy noodle limbs. Punch, kick and throw each other around five hazardous stages, grab weapons that parachute in, and be the last one standing. Play on one keyboard, with gamepads, against bots, or online with friends, hosted from your own PC.
+A chaotic physics brawler for 2–8 stick figures with springy noodle limbs. Punch, kick and throw each other around ten hazardous stages, grab weapons that parachute in, and be the last one standing. Play on one keyboard, with controllers, against bots, or online with friends through a server on your own PC.
 
 Everything is drawn in code (no image or sound files) and all of it is original.
 
@@ -8,19 +8,32 @@ Everything is drawn in code (no image or sound files) and all of it is original.
 
 ## Play locally (no install)
 
-Open **`public/index.html`** in Chrome, Edge or Firefox, choose **Local brawl**, and have each player press their attack key to join. Empty slots can be filled with bots (Easy / Normal / Hard), so a single player can fight the computer.
+Open **`public/index.html`** in Chrome, Edge or Firefox, choose **Local brawl**, pick 2 to 8 **player slots**, and have each player press their attack key to join. Empty slots can be filled with bots (Easy / Normal / Hard), so a single player can fight the computer.
 
-| Player | Move / jump / down | Attack | Grab / throw |
-|---|---|---|---|
-| WASD | `W A S D` | `F` (or left mouse) | `G` (or right mouse) |
-| Arrows | `↑ ← ↓ →` | `.` | `/` |
-| IJKL | `I J K L` | `O` | `P` |
-| Numpad | `8 4 5 6` | `7` | `9` |
-| Gamepad | stick / d-pad, `A` jumps | `X` / `RT` | `B` / `Y` / `RB` |
+| Player | Move / jump / down | Attack | Grab / throw | Go limp |
+|---|---|---|---|---|
+| WASD | `W A S D` | `F` (or left mouse) | `G` (or right mouse) | `R` |
+| Arrows | `↑ ← ↓ →` | `.` | `/` | `,` |
+| IJKL | `I J K L` | `O` | `P` | `U` |
+| Numpad | `8 4 5 6` | `7` | `9` | `0` |
+| Controller | stick / d-pad, `A` / `LB` jumps | `X` / `RT` | `B` / `Y` / `RB` / `LT` | press right stick / `View` |
 
-Every key can be changed in **Settings → Change controls**. The WASD player can also aim with the mouse (toggle on their slot). Gamepads aim with the right stick. `Esc` or `Start` pauses.
+Every key can be changed in **Settings → Keyboard**. The WASD player can also aim with the mouse (toggle on their slot). `Esc` pauses.
 
-> Many keyboards cannot register lots of keys held at once ("ghosting"). If a move drops out with four people on one keyboard, use gamepads or spread players across keyboards.
+> Many keyboards cannot register lots of keys held at once ("ghosting"). If a move drops out with four people on one keyboard, use controllers or spread players across keyboards.
+
+### Controllers
+Up to four Xbox, PlayStation, Switch or generic controllers (so with the four keyboard layouts, eight people can play on one PC). Press any button once so the browser notices it; then the whole game works from the controller, menus included: the bottom button picks, the right button goes back, `Menu`/`Options` pauses (and starts the fight from the local setup). The right stick aims freely.
+
+**Settings → Controllers** shows what each one is doing, and lets you change buttons, the stick dead zone and rumble. If a controller drops out of a local match, the game pauses.
+
+> Some browsers (Firefox among them) hide controllers from pages loaded over plain `http` from another computer. If yours does when joining a friend, use Chrome or Edge, or open your own copy of `public/index.html` and choose **Join online**.
+
+### Skins
+**Skins** in the main menu (or **Skin** on a player's card) sets body and second colour, headgear, eyes and outfit, for each of the eight local players. If you never picked one, you get your slot's look, in another colour if someone already wears it. Player 1's is also worn online: the server keeps everyone's skin and sends it to all players, so everyone sees the same thing. You can change it in the lobby with **Change skin**; it applies from the next match. Skins are saved in your browser.
+
+### Themes
+**Settings → Theme** has six themes, and any colour can be changed to make your own. Themes recolour menus, health bars and the mood of the arenas, only on your own screen.
 
 ### How a match works
 - **Rounds**: last fighter standing takes the round; first to N round wins takes the match. Each round can be on a different stage (**Shuffle**).
@@ -30,12 +43,17 @@ Every key can be changed in **Settings → Change controls**. The WASD player ca
 
 ### Moves
 - **Jump** (hold for higher), **wall jump**, **down** to drop through thin platforms or fall faster.
+- **Second jump**: jump again in mid-air, not as high as the first. You get it back when you land.
+- **Perfect jump**: make the second jump just before someone hits you (within about 0.15 s). You still take the damage, but you are only nudged: no knockdown, and you keep your weapon. It works against people, not hazards.
+- **Go limp**: flop on purpose; hold to stay down. You keep what you are holding.
 - **Attack**: three-punch combo (the third hits hard), or swing/fire your weapon. An empty gun is thrown.
 - **Grab**: pick up a weapon; while holding one, throw it (**down + grab** drops it). Empty-handed with nothing nearby, grab is a **kick** that knocks people flat.
 - Swing a melee weapon at a bullet, disc or rocket to **bat it back**.
 
 ### Weapons
-Melee: Bat, Cleaver, Skewer (long thrust), Mallet (slow, huge knockback). Guns: Pepperbox, Scattergun, Rattler (automatic), Lid Flinger (bouncing discs), Kettle Cannon (rockets). Throwable: Dumpling Bomb (can be caught and thrown back). Melee weapons wear out; guns have limited ammo.
+Melee: Bat, Cleaver, Skewer (long thrust), Mallet (slow, huge knockback), Noodle Whip (long reach, pulls people towards you), Frying Pan (shots bounce off it when it is pointed at them), Storm Fan (blows people away). Guns: Pepperbox, Scattergun, Rattler (automatic), Lid Flinger (bouncing discs), Kettle Cannon (rockets), Sugar Torch (short-range flames), Mochi Mortar (sticks to people and walls, then pops), Chopstick Bow (goes through people). Throwable: Dumpling Bomb (can be caught and thrown back) and Steel Balls. Melee weapons wear out; guns have limited ammo.
+
+**Steel Balls** (a nod to Gyro Zeppeli) are the rarest drop. You carry two. A thrown ball ricochets off walls, drills into whoever it hits, whirls them off their feet and spins back to your hand, so they never run out. **Grab** calls a ball back early. With both away you fight with your fists. Each time a hit knocks you over you drop one of them; grab it to have two again. If you are knocked out or drop them, they fall to the floor for anyone to take.
 
 ### Stages
 | Stage | Hazard |
@@ -45,16 +63,21 @@ Melee: Bat, Cleaver, Skewer (long thrust), Mallet (slow, huge knockback). Guns: 
 | Rip Cut | Conveyor belts feeding into saw blades; a saw on an overhead track |
 | Thin Ice | Slippery floor, platforms that crack and fall, icicles from the ceiling |
 | Dead Orbit | Low gravity; laser grid that warns, then fires |
+| Night Market | Bouncy awnings (hold down to land softly); plenty of barrels |
+| Last Train | A train runs through the lower level; signals flash and a horn sounds first |
+| Steam Springs | Geysers in the floor and the gaps; they bubble, then throw you up |
+| Gale Deck | An airship in gusts of wind, left and right in turn; the flags warn you |
+| Tick Tock Tower | Platforms turning like a wheel, with a pendulum through the middle |
 
 Crates can be knocked into people; red barrels explode.
 
 ---
 
-## Play online (host from your own PC)
+## Play online (from your own PC)
 
-One person hosts. Their PC runs a small Node.js server that both serves the game page and runs the match. Everyone else just needs a browser.
+One PC runs a small Node.js server that serves the game page and runs every match. Everyone else just needs a browser. **Anyone who connects can open a lobby and be its host**; the lobbies and matches still all run on that one PC.
 
-### Host: start the server
+### Start the server
 1. Install **Node.js 18 or newer** from <https://nodejs.org>.
 2. In this folder, double-click **`start-host.bat`** (Windows) or run **`./start-host.sh`** (macOS/Linux).
    It installs the one dependency the first time, starts the server and opens the game.
@@ -65,23 +88,34 @@ One person hosts. Their PC runs a small Node.js server that both serves the game
    node server.js 4000     # or another port
    ```
 3. If Windows asks whether Node.js may use the network, allow it on **private networks**.
-4. In the game (at <http://localhost:3000>), choose **Host online → Open lobby**. The screen lists the address friends should use, e.g. `192.168.1.20:3000`. The server window prints it too.
-5. Add bots to empty slots if you like, pick stage and rules, and press **Start match**.
+4. Open <http://localhost:3000>. **Host online** lists the address friends should use, e.g. `192.168.1.20:3000`. The server window prints it too.
 
-### Friends: join
-- **Same Wi-Fi / LAN**: open `http://192.168.1.20:3000` (the host's address) in a browser, or choose **Join online** and type it.
-- **Over the internet**: the host forwards **TCP port 3000** on their router to their PC (look for "port forwarding" in the router's settings; the PC's LAN address is the one the game shows) and shares their **public IP** (search "what is my IP" on the host PC). Friends join `PUBLIC-IP:3000`.
+Leave the server window open while anyone plays. The person at that PC does not have to play or be in a lobby.
+
+### Friends: connect
+- **Same Wi-Fi / LAN**: open `http://192.168.1.20:3000` (the server PC's address) in a browser, or choose **Join online** and type it.
+- **Over the internet**: the owner of the server PC forwards **TCP port 3000** on their router to it (look for "port forwarding" in the router's settings; the PC's LAN address is the one the game shows) and shares their **public IP** (search "what is my IP" on that PC). Friends join `PUBLIC-IP:3000`.
   - No access to the router? Any TCP tunnel works, e.g. `ngrok http 3000` or `cloudflared tunnel --url http://localhost:3000`. Friends open the tunnel's https address, or paste it into Join online.
 
+### Lobbies: join one or host your own
+After connecting you see all open lobbies. **Join** one, or choose **Open a lobby**, give it a name and 2 to 8 slots, and you are its host.
+
+The host picks the number of slots, stage and rules, adds bots, starts and ends matches, and can remove people. **Make host** on someone's card hands the lobby over to them. Slots can be changed between matches, but not to fewer than the people in them. If the host leaves, whoever has been there longest takes over; an empty lobby closes by itself.
+
+Whoever plays on the server PC itself (through `localhost`) can also **Close** any lobby from the list.
+
+### After updating the game
+Restart the server, and have everyone refresh the page. Players on a different version are told so instead of joining.
+
 ### What to expect
-- Up to 4 fighters; anyone beyond that watches and gets the next free slot.
+- Up to 8 fighters per lobby; anyone beyond that watches and gets the next free slot (16 people per lobby).
+- Up to 16 lobbies and 64 people on one server. Over the internet, upload speed is the likelier limit.
 - If someone disconnects mid-match, a bot takes over their fighter.
-- The host can end a match from the Esc menu and remove people from the lobby.
 - Good to roughly 150 ms ping. It is a fighting game, so lower is better; LAN is ideal.
 
 ### How the netcode works
 - The **server is authoritative**: it runs the real simulation at 60 ticks per second and accepts only button presses from clients, never positions.
-- It sends **30 snapshots per second**, packed as compact JSON (roughly 1–2 KB each).
+- It sends **30 snapshots per second**, packed as compact JSON (roughly 1–2 KB each with four fighters, more with eight).
 - **Your own fighter is predicted** immediately with the same simulation code. Each snapshot says which of your inputs the server has applied; the client rewinds to the server's answer, replays the rest, and blends away any small difference.
 - **Other fighters are interpolated**, shown a few ticks in the past between two known snapshots, with the delay adapting to network jitter.
 - **Melee lag compensation**: the server checks your swings against where opponents were on your screen (up to 250 ms back).
@@ -92,12 +126,13 @@ One person hosts. Their PC runs a small Node.js server that both serves the game
 ## Project layout
 
 ```
-server.js            host server: static files + WebSocket lobby + authoritative match
+server.js            the server: static files + WebSocket lobbies + authoritative matches
 load-shared.js       loads the shared game code into Node
 public/
   index.html         open this to play locally
   shared/            game rules, identical in browser and server
     core.js          constants and maths helpers
+    skins.js         skin options and checking (add a hat = add a line + a drawing)
     weapons.js       weapon table (add a weapon = add a row)
     stages.js        stage layouts and hazards as data
     sim.js           one round: physics, combat, items, hazards, scoring
@@ -105,7 +140,9 @@ public/
     match.js         rounds/lives, scores, stage rotation
     codec.js         snapshot packing and interpolation
   client/            browser only
-    input.js         keyboards, mouse, gamepads, rebinding
+    themes.js        menu, HUD and arena colours
+    pads.js          controllers: buttons, rebinding, dead zones, rumble
+    input.js         keyboards and mouse, rebinding
     rig.js           the verlet stick figure hung on each physics capsule
     art.js           every drawing: stages, weapons, fighters, logo
     render.js        camera, HUD, banners
@@ -121,7 +158,7 @@ test/                headless tests: npm test
 
 **Physics.** Each fighter is one Matter.js capsule, held upright while in control and released to tumble when hit hard. The arms, legs, head and headgear are a verlet rig simulated on each screen (`rig.js`), springy while in control and fully limp when knocked down. They are cosmetic, so the network only carries the capsule, and every hit is decided by shapes the server knows about. Jump-through platforms and projectiles are handled outside Matter, since it has neither one-way platforms nor swept bullets.
 
-**Tests.** `npm test` runs headless checks: movement, jump-through platforms, every weapon, ragdoll and recovery, lives and rounds, four-bot matches to completion on every stage in both modes, and an end-to-end online match over real WebSockets with simulated lag that measures prediction error against the server.
+**Tests.** `npm test` runs headless checks: movement, jump-through platforms, every weapon, the second jump and perfect jump, going limp, steel ball flight, return and dropping, stage hazards, skin checking, ragdoll and recovery, lives and rounds, four-bot matches to completion on every stage in both modes, eight fighters on every stage, and end-to-end online play over real WebSockets: a match with simulated lag that measures prediction error against the server, skins shared between players, steel balls, several lobbies with different hosts at once, handing over a lobby, and an eight-person match.
 
 ## Credits and licences
 - Code and drawings: original, written for this project.

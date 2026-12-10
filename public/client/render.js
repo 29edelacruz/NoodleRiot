@@ -31,7 +31,8 @@
 
     /** Stage art is painted once into an offscreen canvas and then just copied. */
     backdrop(id) {
-      let b = this.backdrops.get(id);
+      const arena = NR.ARENAS[NR.theme.arena], key = id + arena.name;
+      let b = this.backdrops.get(key);
       if (!b) {
         // Large enough to cover any window shape at full zoom-out.
         const scale = Math.min(1.6, this.fit * this.dpr * 1.12);
@@ -41,9 +42,11 @@
         const g = c.getContext('2d', { alpha: false });
         g.scale(scale, scale); g.translate(mx, my);
         art.stageBackdrop(g, id);
+        // The theme's arena mood: copy the finished painting onto itself through a filter.
+        if (arena.filter !== 'none') { g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.filter = arena.filter; g.drawImage(c, 0, 0); g.filter = 'none'; }
         b = { c, x: -mx, y: -my, w: C.W + mx * 2, h: C.H + my * 2 };
         if (this.backdrops.size > 2) this.backdrops.clear();
-        this.backdrops.set(id, b);
+        this.backdrops.set(key, b);
       }
       return b;
     }
@@ -54,7 +57,7 @@
     toScreen(x, y) { const s = this.fit * this.cam.z; return { x: (x - this.cam.x) * s + this.vw / 2 - (this.shift || 0), y: (y - this.cam.y) * s + this.vh / 2 }; }
 
     handleEvents(events, info) {
-      const ctx = { color: (id) => NR.LOOKS[(info.roster.find((r) => r.id === id) || { slot: 0 }).slot].color, rig: (id) => this.rigs.get(id) };
+      const ctx = { color: (id) => NR.skinOf(info.roster.find((r) => r.id === id) || info.roster[0]).body, rig: (id) => this.rigs.get(id) };
       for (const e of events) {
         this.fx.event(e, ctx);
         if (e.t === 'hit') this.hurt[e.id] = 80;
@@ -68,7 +71,7 @@
      */
     draw(snap, info, o) {
       const g = this.g, stage = NR.STAGES[info.stage], tick = snap.tick;
-      for (const f of snap.f) f.slot = (info.roster.find((r) => r.id === f.id) || { slot: 0 }).slot;
+      for (const f of snap.f) f.skin = NR.skinOf(info.roster.find((r) => r.id === f.id) || info.roster[0]);
       const planks = stage.planks.map((def, i) => ({ def, w: def.w, shake: Math.max(0, snap.pl[i]), gone: snap.pl[i] < 0, ...NR.plankAt(def, tick) }));
       const world = { solids: stage.solids.map(([x, y, w, h]) => ({ x, y, w, h })), planks };
 
@@ -115,7 +118,7 @@
 
       g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       if (o.hud) { this.hud(g, snap, info); this.banner(g, snap, info); }
-      this.sounds(tick, o);
+      this.sounds(tick, o, stage);
     }
 
     /** Gently frame whoever is still fighting. */
@@ -138,56 +141,58 @@
       g.textAlign = 'center'; g.lineJoin = 'round';
       for (const f of snap.f) {
         if (f.st >= ST.DEAD) continue;
-        const look = NR.LOOKS[f.slot], r = info.roster.find((q) => q.id === f.id);
+        const color = f.skin.body, r = info.roster.find((q) => q.id === f.id);
         const top = f.y - 62;
         if (snap.tick < C.COUNTDOWN + 60 || f.inv) {
           g.font = `700 21px ${BODY}`; g.lineWidth = 6; g.strokeStyle = INK; g.strokeText(r.name, f.x, top); g.fillStyle = WHITE; g.fillText(r.name, f.x, top);
         } else if (this.hurt[f.id] > 0) {
-          g.fillStyle = INK; g.fillRect(f.x - 29, top - 4, 58, 11); g.fillStyle = look.color; g.fillRect(f.x - 26, top - 1, 52 * (f.hp / 100), 5);
+          g.fillStyle = INK; g.fillRect(f.x - 29, top - 4, 58, 11); g.fillStyle = color; g.fillRect(f.x - 26, top - 1, 52 * (f.hp / 100), 5);
         } else if (o.me === f.id) {
-          g.fillStyle = look.color; g.strokeStyle = INK; g.lineWidth = 5; g.beginPath(); g.moveTo(f.x - 8, top - 4); g.lineTo(f.x + 8, top - 4); g.lineTo(f.x, top + 6); g.closePath(); g.stroke(); g.fill();
+          g.fillStyle = color; g.strokeStyle = INK; g.lineWidth = 5; g.beginPath(); g.moveTo(f.x - 8, top - 4); g.lineTo(f.x + 8, top - 4); g.lineTo(f.x, top + 6); g.closePath(); g.stroke(); g.fill();
         }
         if (f.y < -40 || f.x < -20 || f.x > C.W + 20) {
           const x = NR.clamp(f.x, 40, C.W - 40), y = NR.clamp(f.y, 120, C.H - 40);
-          art.portrait(g, f.slot, x, y, 1.3);
+          art.portrait(g, f.skin, x, y, 1.3);
         }
       }
     }
 
     hud(g, snap, info) {
-      const k = NR.clamp(this.vw / 1280, 0.55, 1.35), w = 236 * k, h = 58 * k, gap = 12 * k;
+      const T = NR.theme, n = info.roster.length, small = n > 4;
+      const k = small ? NR.clamp(this.vw / 1280, 0.5, 1.2) : NR.clamp(this.vw / 1280, 0.55, 1.35);
+      const h = 58 * k, gap = (small ? 7 : 12) * k, w = Math.min((small ? 200 : 236) * k, (this.vw * 0.985 - gap * (n - 1)) / n);
       let x = (this.vw - info.roster.length * (w + gap) + gap) / 2;
       const y = 14 * k;
       for (const r of [...info.roster].sort((a, b) => a.slot - b.slot)) {
-        const f = snap.f.find((q) => q.id === r.id), look = NR.LOOKS[r.slot];
+        const f = snap.f.find((q) => q.id === r.id), skin = NR.skinOf(r), color = NR.legible(skin.body, 1.7);
         if (!f) continue;
         const out = f.st >= ST.DEAD && !(info.rules.mode === 'lives' && f.lv > 0);
         g.globalAlpha = out ? 0.5 : 1;
-        g.fillStyle = INK; g.fillRect(x, y, w, h);
-        g.fillStyle = look.color; g.fillRect(x, y, 7 * k, h);
-        art.portrait(g, r.slot, x + 35 * k, y + 32 * k, 1.12 * k);
-        const tx = x + 64 * k;
-        g.textAlign = 'left'; g.fillStyle = WHITE; g.font = `700 ${16 * k}px ${BODY}`;
-        g.fillText(clip(g, r.name, 92 * k), tx, y + 19 * k);
+        g.fillStyle = T.panel; g.fillRect(x, y, w, h);
+        g.fillStyle = color; g.fillRect(x, y, 7 * k, h);
+        art.portrait(g, skin, x + (small ? 28 : 35) * k, y + 33 * k, (small ? 0.95 : 1.12) * k);
+        const tx = x + (small ? 50 : 64) * k;
+        g.textAlign = 'left'; g.fillStyle = T.text; g.font = `700 ${16 * k}px ${BODY}`;
+        g.fillText(clip(g, r.name, small ? x + w - tx - 34 * k : 92 * k), tx, y + 19 * k);
         // Round wins or lives
         g.textAlign = 'right';
-        const n = info.rules.mode === 'lives' ? f.lv : info.wins[r.id] || 0, max = info.rules.target;
-        if (max <= 5) for (let i = 0; i < max; i++) {
+        const score = info.rules.mode === 'lives' ? f.lv : info.wins[r.id] || 0, max = info.rules.target;
+        if (max <= 5 && !small) for (let i = 0; i < max; i++) {
           g.beginPath(); g.arc(x + w - (13 + i * 14) * k, y + 14 * k, 4.6 * k, 0, 7);
-          const on = info.rules.mode === 'lives' ? i < n : i >= max - n;
-          g.fillStyle = on ? '#ffc21a' : '#4a4157'; g.fill();
-        } else { g.fillStyle = '#ffc21a'; g.font = `700 ${15 * k}px ${BODY}`; g.fillText(info.rules.mode === 'lives' ? `×${n}` : `${n}/${max}`, x + w - 9 * k, y + 19 * k); }
+          const on = info.rules.mode === 'lives' ? i < score : i >= max - score;
+          g.fillStyle = on ? T.accent : T.line; g.fill();
+        } else { g.fillStyle = T.accent; g.font = `700 ${15 * k}px ${BODY}`; g.fillText(info.rules.mode === 'lives' ? `×${score}` : `${score}/${max}`, x + w - (small ? 6 : 9) * k, y + 19 * k); }
         // Health
-        const bw = w - 74 * k;
-        g.fillStyle = '#3a3147'; g.fillRect(tx, y + 25 * k, bw, 11 * k);
+        const bw = x + w - tx - (small ? 6 : 10) * k;
+        g.fillStyle = T.raised; g.fillRect(tx, y + 25 * k, bw, 11 * k);
         this.trail = this.trail || {};
         const t = this.trail[r.id] = Math.max(f.hp, NR.lerp(this.trail[r.id] === undefined ? f.hp : this.trail[r.id], f.hp, 0.05));
-        g.fillStyle = WHITE; g.fillRect(tx, y + 25 * k, (bw * t) / 100, 11 * k);
-        g.fillStyle = look.color; g.fillRect(tx, y + 25 * k, (bw * f.hp) / 100, 11 * k);
+        g.fillStyle = T.text; g.fillRect(tx, y + 25 * k, (bw * t) / 100, 11 * k);
+        g.fillStyle = color; g.fillRect(tx, y + 25 * k, (bw * f.hp) / 100, 11 * k);
         // Weapon
-        g.textAlign = 'left'; g.font = `500 ${14 * k}px ${BODY}`; g.fillStyle = '#c9bfd6';
+        g.textAlign = 'left'; g.font = `500 ${14 * k}px ${BODY}`; g.fillStyle = T.dim;
         const wp = NR.WEAPONS[f.w];
-        g.fillText(out ? 'Out' : wp ? `${wp.name}${wp.kind === 'gun' ? (f.am > 0 ? `  ${f.am}` : '  empty') : ''}` : 'Fists', tx, y + 51 * k);
+        g.fillText(clip(g, out ? 'Out' : wp ? `${wp.name}${wp.kind === 'gun' ? (f.am > 0 ? `  ${f.am}` : wp.returns ? '  away' : '  empty') : ''}` : 'Fists', bw), tx, y + 51 * k);
         g.globalAlpha = 1;
         x += w + gap;
       }
@@ -198,13 +203,13 @@
       let big = null, small = null, age = 0, color = WHITE;
       if (t < 62) { age = t; big = info.rules.mode === 'lives' ? 'Last one standing' : `Round ${info.round}`; small = NR.STAGES[info.stage].name + '. ' + NR.STAGES[info.stage].blurb; }
       else if (t < C.COUNTDOWN) { age = t - 62; big = 'Ready'; }
-      else if (t < C.COUNTDOWN + 42) { age = t - C.COUNTDOWN; big = 'Fight!'; color = '#ffc21a'; }
+      else if (t < C.COUNTDOWN + 42) { age = t - C.COUNTDOWN; big = 'Fight!'; color = NR.theme.loud; }
       const ot = info.rules.mode === 'rounds' ? C.OVERTIME : C.OVERTIME * 4;
-      if (!snap.over && t > ot && t < ot + 130) { age = t - ot; big = 'Overtime'; small = 'Everyone is losing health. Finish it.'; color = '#ff4b3e'; }
+      if (!snap.over && t > ot && t < ot + 130) { age = t - ot; big = 'Overtime'; small = 'Everyone is losing health. Finish it.'; color = NR.theme.loud2; }
       if (snap.over) {
         this.overAt = this.overAt && this.overAt <= t ? this.overAt : t; age = t - this.overAt;
         const r = info.roster.find((q) => q.id === snap.win);
-        big = r ? `${r.name} wins` : 'Draw'; color = r ? NR.LOOKS[r.slot].color : WHITE;
+        big = r ? `${r.name} wins` : 'Draw'; color = r ? NR.skinOf(r).body : WHITE;
         small = r ? (info.rules.mode === 'rounds' ? 'Takes the round' : 'Last one standing') : 'Nobody takes the round';
       } else this.overAt = 0;
       if (!big) return;
@@ -218,10 +223,19 @@
       g.restore();
     }
 
-    sounds(tick, o) {
+    sounds(tick, o, stage) {
       const was = this.lastTick || 0; this.lastTick = tick;
       if (!o.hud || tick < was) return;
       for (const [at, name] of [[2, 'tick'], [62, 'tick'], [C.COUNTDOWN, 'go']]) if (was < at && tick >= at) NR.audio.play(name);
+      if (tick < C.COUNTDOWN || tick - was > 60) return;
+      for (const h of stage.hazards) {
+        if (!['train', 'geyser', 'wind'].includes(h.type)) continue;
+        const a = NR.hazardAt(h, Math.floor(was)), b = NR.hazardAt(h, Math.floor(tick));
+        if (h.type === 'train' && !a.warn && b.warn) NR.audio.play('horn');
+        if (h.type === 'train' && !a.on && b.on) NR.audio.play('train');
+        if (h.type === 'geyser' && !a.on && b.on) NR.audio.play('steam', h.x);
+        if (h.type === 'wind' && !a.push && b.push) NR.audio.play('gust');
+      }
     }
   }
 

@@ -11,7 +11,7 @@ globalThis.NR = globalThis.NR || {};
 (function (NR) {
   'use strict';
 
-  NR.PROTOCOL = 1; // bump when the network message format changes
+  NR.PROTOCOL = 4; // bump when the network message format changes
 
   NR.C = {
     TICK: 60,              // simulation steps per second
@@ -27,6 +27,9 @@ globalThis.NR = globalThis.NR || {};
     GRAVITY: 0.55,         // px per step, per step
     RUN: 6.3,
     JUMP: 13.4,
+    JUMP2: 10.4,           // the second jump, in mid-air: about 60% of the height
+    SAVE: 9,               // ticks after a second jump during which a hit cannot floor you
+    SAVE_KB: 1.8,          // the knockback you take instead
     MAX_SPEED: 30,         // keeps fast bodies from tunnelling through floors
 
     COUNTDOWN: 110,        // ticks at round start during which input is locked
@@ -40,15 +43,42 @@ globalThis.NR = globalThis.NR || {};
   NR.ST = { ACTIVE: 0, RAGDOLL: 1, DEAD: 2, GONE: 3 };
 
   /** Input bitmask. One input frame is { m: bitmask, a: aim angle }. */
-  NR.BTN = { L: 1, R: 2, U: 4, D: 8, ATK: 16, GRAB: 32, ASSIST: 64 };
+  NR.BTN = { L: 1, R: 2, U: 4, D: 8, ATK: 16, GRAB: 32, ASSIST: 64, LIMP: 128 };
 
-  /** The four fighters. Each has a colour and a distinct bit of headgear. */
+  /** How many fighters a match can have. */
+  NR.MIN_SLOTS = 2; NR.MAX_SLOTS = 8;
+
+  /** The fighters, one per slot, with the skin each wears unless the player picks another. */
   NR.LOOKS = [
-    { name: 'Chili',  color: '#ff4b3e', gear: 'headband' },
-    { name: 'Nori',   color: '#3f7cff', gear: 'scarf' },
-    { name: 'Yuzu',   color: '#ffc21a', gear: 'mohawk' },
-    { name: 'Wasabi', color: '#2fc26e', gear: 'propeller' }
+    { name: 'Chili',  skin: { body: '#ff4b3e', accent: '#fff6e4', hat: 'headband',  eyes: 'dots', pattern: 'plain' } },
+    { name: 'Nori',   skin: { body: '#3f7cff', accent: '#ffe9c9', hat: 'scarf',     eyes: 'dots', pattern: 'plain' } },
+    { name: 'Yuzu',   skin: { body: '#ffc21a', accent: '#8a5bd6', hat: 'mohawk',    eyes: 'dots', pattern: 'plain' } },
+    { name: 'Wasabi', skin: { body: '#2fc26e', accent: '#ff7fb0', hat: 'propeller', eyes: 'dots', pattern: 'plain' } },
+    { name: 'Mochi',  skin: { body: '#ff9fb2', accent: '#e0392d', hat: 'cat',       eyes: 'dots', pattern: 'plain' } },
+    { name: 'Taro',   skin: { body: '#8a5bd6', accent: '#ffc21a', hat: 'crown',     eyes: 'dots', pattern: 'plain' } },
+    { name: 'Tofu',   skin: { body: '#fff6e4', accent: '#ff4b3e', hat: 'horns',     eyes: 'dots', pattern: 'plain' } },
+    { name: 'Ramune', skin: { body: '#27c9c2', accent: '#fff6e4', hat: 'chef',      eyes: 'dots', pattern: 'plain' } }
   ];
+
+  /** Any value -> a whole number of slots within the limits. */
+  NR.cleanSize = (n, def = 4) => { n = Math.round(Number(n)); return Number.isFinite(n) && n ? Math.min(NR.MAX_SLOTS, Math.max(NR.MIN_SLOTS, n)) : def; };
+
+  /**
+   * Change the number of slots (entries: null, { bot, ... } or a person). People
+   * are never lost: anyone in a slot that goes away takes an empty one or a bot's,
+   * and the result never has fewer slots than there are people.
+   */
+  NR.resizeSlots = (slots, n) => {
+    const person = (s) => s && !s.bot;
+    n = Math.max(NR.cleanSize(n, slots.length), slots.filter(person).length);
+    const out = Array.from({ length: n }, (_, i) => slots[i] || null);
+    for (const s of slots.slice(n).filter(person)) {
+      let i = out.findIndex((o) => !o);
+      if (i < 0) i = out.findIndex((o) => o.bot);
+      out[i] = s;
+    }
+    return out;
+  };
 
   NR.clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
   NR.lerp = (a, b, t) => a + (b - a) * t;

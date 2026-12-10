@@ -101,7 +101,7 @@
     info() {
       return {
         round: this.round, stage: this.sim.stageId, rules: this.rules,
-        roster: this.roster.map((r) => ({ id: r.id, slot: r.slot, name: r.name, bot: r.bot || null })),
+        roster: this.roster.map((r) => ({ id: r.id, slot: r.slot, name: r.name, bot: r.bot || null, skin: NR.skinOf(r) })),
         wins: Object.fromEntries(Object.entries(this.stats).map(([id, s]) => [id, s.wins]))
       };
     }

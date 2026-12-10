@@ -2,7 +2,7 @@
  * main.js: the app. Owns the frame loop and switches between three modes:
  *   menu    bots fight behind the menus (and preview the chosen stage)
  *   local   a LocalGame: everything runs in this tab
- *   online  an OnlineGame: the host's server runs the match
+ *   online  an OnlineGame: the server runs the match
  */
 (function (NR) {
   'use strict';
@@ -10,16 +10,24 @@
   const { C, ui } = NR;
 
   // ---- settings, kept in localStorage
-  const DEFAULTS = { volume: 0.7, shake: true, numbers: true, fps: false, name: '', lastAddr: '' };
+  const DEFAULTS = { volume: 0.7, shake: true, numbers: true, fps: false, name: '', lastAddr: '', rumble: true, deadzone: 0.2, theme: 'broth', customTheme: null, skins: [], lobbyName: '', lobbySize: 4 };
   NR.settings = Object.assign({}, DEFAULTS);
   try { Object.assign(NR.settings, JSON.parse(localStorage.getItem('nr-settings') || '{}')); } catch (e) { /* defaults */ }
+  // One skin per local player; null means the slot's default. Player 1's is also worn online.
+  NR.settings.skins = NR.LOOKS.map((_, i) => { const s = (NR.settings.skins || [])[i]; return s ? NR.cleanSkin(s, i) : null; });
+  NR.settings.lobbySize = NR.cleanSize(NR.settings.lobbySize);
+  NR.settings.deadzone = NR.clamp(Number(NR.settings.deadzone) || 0.2, 0.05, 0.6);
   NR.saveSettings = () => { try { localStorage.setItem('nr-settings', JSON.stringify(NR.settings)); } catch (e) { /* ignore */ } };
+
+  NR.applyTheme();
 
   const renderer = new NR.Renderer(document.getElementById('game'));
   const statsEl = document.getElementById('stats');
 
   const app = NR.app = {
-    mode: 'menu', game: null, attract: null, conn: null, lobby: null, servedBy: null, shareText: '',
+    mode: 'menu', game: null, attract: null, servedBy: null, shareText: '',
+    // online: the connection, whether this is the server's own PC, the list of lobbies, and the one we are in
+    conn: null, owner: false, rooms: [], inLobby: false, creating: false, lobby: null,
     localSetup: { slots: [{ device: 'wasd', mouse: true }, { bot: 'normal' }, null, null], stage: 'random', rules: { mode: 'rounds', target: 3 } }
   };
 
@@ -30,18 +38,33 @@
 
   app.previewStage = (stage) => {
     if (app.attract && app.attract.stagePick === stage) return;
-    const roster = NR.LOOKS.map((l, i) => ({ id: i, slot: i, name: l.name, bot: ['hard', 'normal', 'hard', 'normal'][i] }));
+    const roster = NR.LOOKS.slice(0, 4).map((l, i) => ({ id: i, slot: i, name: l.name, bot: ['hard', 'normal', 'hard', 'normal'][i] }));
     app.attract = new NR.LocalGame({ roster, rules: { mode: 'rounds', target: 20 }, stage, onRound: () => renderer.reset(), onEnd: () => { app.attract = null; app.previewStage(stage); } });
     app.attract.stagePick = stage;
     if (app.mode === 'menu') renderer.reset();
+  };
+
+  // ------------------------------------------------------------------- skins
+
+  /** What each slot of the local setup will wear. */
+  app.localSkins = () => NR.assignSkins(app.localSetup.slots.map((s, i) => s && (s.bot ? s : { skin: NR.settings.skins[i] })));
+
+  let skinTimer = 0;
+  /** Change a player's skin (null = default). Player 1's goes to the server too, if connected. */
+  app.setSkin = (player, skin) => {
+    NR.settings.skins[player] = skin && NR.cleanSkin(skin, player);
+    NR.saveSettings();
+    if (player !== 0 || !app.conn) return;
+    clearTimeout(skinTimer);
+    skinTimer = setTimeout(() => { if (app.conn) app.conn.send({ t: 'skin', skin: NR.settings.skins[0] }); }, 80);
   };
 
   // ------------------------------------------------------------------- local
 
   app.startLocal = () => {
     const S = app.localSetup;
-    const roster = [];
-    S.slots.forEach((s, i) => { if (s) roster.push({ id: i, slot: i, name: NR.LOOKS[i].name, bot: s.bot || null, device: s.device, mouse: !!s.mouse }); });
+    const roster = [], skins = app.localSkins();
+    S.slots.forEach((s, i) => { if (s) roster.push({ id: i, slot: i, name: NR.LOOKS[i].name, bot: s.bot || null, device: s.device, mouse: !!s.mouse, skin: skins[i] }); });
     if (roster.length < 2) return;
     app.stopGame();
     app.mode = 'local';
@@ -82,6 +105,7 @@
 
   function setPlaying(on) {
     NR.input.playing = on;
+    if (on) NR.pads.mute(); // the button that chose "Fight!" should not also jump
     document.body.classList.toggle('playing', on);
   }
 
@@ -100,50 +124,74 @@
   /** Everything the lobby screen shows apart from pings, for spotting real changes. */
   const lobbyKey = (d) => JSON.stringify(d, (k, v) => (k === 'rtt' ? undefined : v));
 
-  app.connect = (address, name) => {
+  /** Connect to a server. `create`, if given, is the lobby to open there straight away. */
+  app.connect = (address, name, create) => {
     const url = NR.serverUrl(address, 3000);
     if (!url) { ui.show('join', { error: 'That address does not look right.' }); return; }
     NR.settings.name = (name || '').trim(); NR.saveSettings();
     if (app.conn) app.conn.close();
-    app.lobby = null;
+    app.lobby = null; app.inLobby = false; app.rooms = []; app.creating = !!create;
     app.shareText = '';
     const conn = app.conn = new NR.Connection(url, NR.settings.name || 'Player', {
-      welcome: () => {
+      welcome: (d) => {
+        app.owner = d.owner;
+        if (create) conn.send(create);
         app.serverInfo().then((info) => {
-          if (info && info.host && info.ips[0]) { app.shareText = `${info.ips[0]}:${info.port}`; if (ui.current === 'lobby') ui.show('lobby', null, true); }
+          if (!info) return;
+          app.shareText = !info.host ? location.host : info.ips[0] ? `${info.ips[0]}:${info.port}` : '';
+          if (ui.current === 'lobby' || ui.current === 'rooms') ui.refresh();
         });
       },
+      rooms: (d) => {
+        const same = JSON.stringify(app.rooms) === JSON.stringify(d.list);
+        app.rooms = d.list;
+        if (app.inLobby || app.creating) return;
+        if (ui.current === 'join' || ui.current === 'host') ui.show('rooms');
+        else if (ui.current === 'rooms' && !same) ui.refresh();
+      },
+      // Between leaving one lobby and entering another, messages about the old one may
+      // still arrive; everything about a lobby is ignored until 'entered'.
+      entered: () => { app.inLobby = true; app.creating = false; app.lobby = null; },
+      left: (d) => {
+        if (d.msg) ui.toast(d.msg, 4000);
+        if (app.inLobby || app.creating) app.toRooms();
+      },
       lobby: (d) => {
+        if (!app.inLobby) return;
         const before = app.lobby;
         app.lobby = d;
-        if (app.mode === 'online' || ui.current === 'results') return;
+        if (before && before.hostId !== d.hostId && d.hostId === conn.id) ui.toast('You are now the host of this lobby.', 4000);
+        if (app.mode === 'online' || ui.current === 'results' || ui.current === 'skins') return;
         // The server repeats the lobby every second to refresh pings. Rebuilding the
         // screen each time would flicker and swallow clicks, so only do it for real changes.
         if (ui.current === 'lobby' && before && lobbyKey(before) === lobbyKey(d)) ui.updatePings(d);
         else ui.show('lobby');
       },
       round: (d) => {
+        if (!app.inLobby) return;
         if (app.mode !== 'online' || !app.game) {
           app.stopGame();
           app.mode = 'online';
           app.game = new NR.OnlineGame({ conn, aimFrom, onRound: () => renderer.reset() });
         }
         app.game.startRound(d);
-        if (ui.current !== 'pause' && ui.current !== 'settings' && ui.current !== 'controls') { ui.hide(); setPlaying(true); }
+        if (ui.current !== 'pause' && !(ui.args && ui.args.inGame)) { ui.hide(); setPlaying(true); }
       },
       snap: (d) => { if (app.game && app.mode === 'online') app.game.onSnap(d); },
       end: (d) => {
+        if (!app.inLobby) return;
+        const game = app.game;
         if (!d.result) { app.toLobby(); ui.toast('The host ended the match.'); return; }
-        setTimeout(() => { if (app.mode === 'online') { setPlaying(false); ui.show('results', { result: d.result, info: d.info, online: true }); } }, 1400);
+        setTimeout(() => { if (app.mode === 'online' && app.game === game) { setPlaying(false); ui.show('results', { result: d.result, info: d.info, online: true }); } }, 1400);
       },
       closed: (msg) => {
         if (app.conn !== conn) return;
-        app.conn = null; app.lobby = null;
+        app.conn = null; app.lobby = null; app.inLobby = app.creating = false;
         app.stopGame();
         app.mode = 'menu'; renderer.reset();
         ui.show('join', { error: msg });
       }
-    });
+    }, NR.settings.skins[0]);
   };
 
   app.toLobby = () => {
@@ -153,9 +201,23 @@
     ui.show('lobby');
   };
 
+  /** Back to the list of lobbies, still connected. */
+  app.toRooms = () => {
+    app.inLobby = app.creating = false; app.lobby = null;
+    app.stopGame();
+    app.mode = 'menu';
+    renderer.reset();
+    ui.show('rooms');
+  };
+
+  app.leaveLobby = () => { app.conn.send({ t: 'exit' }); app.toRooms(); };
+
+  /** Open a lobby on the server we are connected to. */
+  app.createLobby = (create) => { app.creating = true; app.conn.send(create); };
+
   app.leaveOnline = () => {
     if (app.conn) { const c = app.conn; app.conn = null; c.close(); }
-    app.lobby = null;
+    app.lobby = null; app.inLobby = app.creating = false;
     app.quit();
   };
 
@@ -167,16 +229,18 @@
     requestAnimationFrame(frame);
     const dt = Math.min(now - last, 100);
     last = now;
-    pollGamepadMenus();
-    const joined = ui.pollJoins();
-    if (joined.length) padHeld.A = true; // the press that joined should not also click
+    const pads = NR.pads.poll(now);
+    padMenus(pads);
+    if (ui.current) { for (const d of NR.input.joinPresses()) if (ui.current === 'local') ui.join(d); ui.showPads(pads); }
 
     const live = app.game && app.mode !== 'menu' ? app.game : null;
     if (live) {
       live.update(dt);
       const view = live.view();
       if (view && live.info) {
-        renderer.handleEvents(live.takeEvents(), live.info);
+        const events = live.takeEvents();
+        renderer.handleEvents(events, live.info);
+        NR.pads.feel(events, padOf);
         renderer.draw(view, live.info, { dt, hud: true, me: app.mode === 'online' ? live.me : null, shift: -ui.panelWidth() / 2, frozen: live.paused && app.mode === 'local' });
       } else drawAttract(dt);
     } else drawAttract(dt);
@@ -186,6 +250,13 @@
     statsEl.textContent = NR.settings.fps ? `${fps} fps` + (app.conn ? ` · ${Math.round(app.conn.ping)} ms` : '') : '';
   }
 
+  /** The controller a fighter is played with, for rumble. */
+  const padOf = (id) => {
+    if (app.mode === 'online') return id === app.game.me ? NR.input.usingPad : null;
+    const r = app.game.roster.find((q) => q.id === id);
+    return r && !r.bot ? r.device : null;
+  };
+
   function drawAttract(dt) {
     if (!app.attract) app.previewStage(app.localSetup.stage);
     app.attract.update(dt);
@@ -194,11 +265,12 @@
     renderer.draw(app.attract.view(), app.attract.info, { dt, hud: false, shift: -ui.panelWidth() / 2 });
   }
 
-  // ------------------------------------------------- keyboard & gamepad menus
+  // ------------------------------------------------- keyboard & controller menus
 
   addEventListener('keydown', (e) => {
     NR.audio.start();
     const typing = e.target.matches && e.target.matches('input');
+    if (e.code === 'Escape' && ui.capture) { ui.refresh(); return; }
     if (e.code === 'Escape') {
       if (!ui.current && app.game) app.pause();
       else if (ui.current && !typing) ui.back();
@@ -209,31 +281,50 @@
     const dirs = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
     if (dirs[e.code]) { e.preventDefault(); ui.nav(...dirs[e.code]); }
   });
-  addEventListener('pointerdown', () => NR.audio.start());
+  addEventListener('pointerdown', () => { NR.audio.start(); document.body.classList.remove('pad'); });
   addEventListener('blur', () => { if (app.mode === 'local' && app.game && !ui.current) app.pause(); });
 
-  const padHeld = {};
-  let navWait = 0;
-  function pollGamepadMenus() {
-    const pads = NR.input.pads().filter(Boolean);
-    let dx = 0, dy = 0, A = false, B = false, start = false;
+  const root = document.getElementById('ui');
+
+  /** Controllers in menus: stick or d-pad moves, bottom button picks, right button goes back. */
+  function padMenus(pads) {
     for (const p of pads) {
-      const b = (i) => p.buttons[i] && p.buttons[i].pressed;
-      dx += (b(15) || p.axes[0] > 0.6 ? 1 : 0) - (b(14) || p.axes[0] < -0.6 ? 1 : 0);
-      dy += (b(13) || p.axes[1] > 0.6 ? 1 : 0) - (b(12) || p.axes[1] < -0.6 ? 1 : 0);
-      A = A || b(0); B = B || b(1); start = start || b(9);
+      if (!p.pressed.length && !p.dx && !p.dy) continue;
+      if (p.pressed.length) NR.audio.start();
+      if (ui.capture) { // the controller screen is waiting for a button; the d-pad always moves
+        const i = p.pressed.find((b) => b < 12 || b > 16);
+        if (i !== undefined) { ui.capture(i); return; }
+        continue;
+      }
+      if (!ui.current) { if (p.pause && app.game) { app.pause(); return; } continue; }
+      document.body.classList.add('pad'); // always show where the focus is
+      if (p.pause && ui.current === 'pause') { app.resume(); return; }
+      if (ui.current === 'local') {
+        if (p.join && ui.join(p.device)) return;
+        if (p.pause) { app.startLocal(); return; }
+      }
+      if (p.ok) {
+        const el = document.activeElement;
+        if (el && root.contains(el)) el.click(); else ui.focusFirst();
+        return;
+      }
+      if (p.back) { ui.back(); return; }
+      if (p.dx || p.dy) ui.nav(p.dx, p.dy);
     }
-    const edge = (k, on) => { const was = padHeld[k]; padHeld[k] = on; return on && !was; };
-    if (edge('start', start)) { if (ui.current === 'pause') app.resume(); else if (!ui.current && app.game) app.pause(); }
-    if (!ui.current) { padHeld.A = A; padHeld.B = B; return; }
-    if (edge('A', A) && document.activeElement && root().contains(document.activeElement)) document.activeElement.click();
-    if (edge('B', B)) ui.back();
-    if (dx || dy) {
-      if (navWait <= 0) { ui.nav(Math.sign(dx), dx ? 0 : Math.sign(dy)); navWait = navWait < 0 ? 9 : 22; }
-      else navWait--;
-    } else navWait = 0;
   }
-  const root = () => document.getElementById('ui');
+
+  addEventListener('gamepadconnected', (e) => {
+    if (e.gamepad.index > 3) return;
+    ui.toast(`${NR.pads.padName(e.gamepad)} connected` + (ui.current === 'local' ? `. Press ${NR.pads.buttonName(0, 'pad' + e.gamepad.index)} to join.` : ''));
+    if (ui.current === 'local' || ui.current === 'pads') ui.refresh();
+  });
+  addEventListener('gamepaddisconnected', (e) => {
+    const device = 'pad' + e.gamepad.index;
+    const playing = app.mode === 'local' && app.game && app.game.roster.some((r) => !r.bot && r.device === device);
+    if (playing) app.pause();
+    ui.toast(`${NR.input.deviceLabel(device)} disconnected.` + (playing ? ' Reconnect it, then resume.' : ''), 4000);
+    if (ui.current === 'local' || ui.current === 'pads') ui.refresh();
+  });
 
   // ------------------------------------------------------------------- start
 

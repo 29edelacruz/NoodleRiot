@@ -4,10 +4,13 @@
  * solids    [x, y, w, h]  blocks you cannot pass through (top-left corner, size)
  * planks    { x, y, w }   thin platforms you can jump up through and drop down from
  *             ax, ay, period, phase   makes it glide back and forth
+ *             spin, period, phase     makes it circle around (x, y) at that radius
+ *             bounce: speed           throws whoever lands on it back up
  *             crumble: true           falls away shortly after being stood on
  * belts     conveyor speed per solid, by index
  * hazards   see hazardAt() below
  * props     crates and explosive barrels: [kind, x, y]
+ * spawns    eight starting points, one per slot
  *
  * Anything that moves is a pure function of the tick number. That means the
  * server never has to send platform or hazard positions: every client already
@@ -31,7 +34,7 @@
       ],
       hazards: [{ type: 'ball', x: 800, y: -80, len: 545, amp: 1.0, period: 330, r: 46 }],
       props: [['crate', 240, 670], ['crate', 285, 670], ['crate', 262, 625], ['barrel', 1330, 665], ['crate', 1150, 530]],
-      spawns: [[380, 650], [1220, 650], [560, 380], [1040, 380]]
+      spawns: [[380, 650], [1220, 650], [340, 515], [1245, 515], [600, 650], [1000, 650], [290, 285], [1310, 285]]
     },
 
     slag: {
@@ -47,7 +50,7 @@
       ],
       hazards: [{ type: 'lava', lo: 850, hi: 672, period: 1080 }],
       props: [['barrel', 800, 650], ['crate', 130, 590], ['crate', 1470, 590]],
-      spawns: [[200, 570], [1400, 570], [650, 350], [950, 350]]
+      spawns: [[200, 570], [1400, 570], [650, 350], [950, 350], [315, 425], [1285, 425], [720, 500], [880, 500]]
     },
 
     ripcut: {
@@ -67,7 +70,7 @@
         { type: 'saw', x: 800, y: 432, r: 32, ax: 170, period: 400, track: true }
       ],
       props: [['crate', 170, 680], ['barrel', 1260, 545], ['crate', 1420, 680], ['crate', 340, 545]],
-      spawns: [[260, 660], [1340, 660], [470, 390], [1130, 390]]
+      spawns: [[260, 660], [1340, 660], [470, 390], [1130, 390], [410, 525], [1190, 525], [740, 265], [860, 265]]
     },
 
     thinice: {
@@ -83,7 +86,7 @@
       ],
       hazards: [{ type: 'icicles', every: 95, xs: [300, 430, 560, 690, 800, 910, 1040, 1170, 1300] }],
       props: [['crate', 800, 670], ['barrel', 1060, 665]],
-      spawns: [[560, 650], [1040, 650], [330, 365], [1270, 365]]
+      spawns: [[560, 650], [1000, 650], [330, 365], [1270, 365], [690, 650], [890, 650], [730, 510], [870, 510]]
     },
 
     orbit: {
@@ -103,7 +106,88 @@
         { type: 'laser', x: 0, y: 662, w: 1600, h: 18, period: 720, at: 480 }
       ],
       props: [['crate', 300, 670], ['crate', 1300, 670], ['barrel', 600, 320], ['barrel', 1000, 320]],
-      spawns: [[340, 650], [1260, 650], [550, 300], [1050, 300]]
+      spawns: [[340, 650], [1260, 650], [550, 300], [1050, 300], [540, 650], [1060, 650], [705, 720], [895, 720]]
+    },
+
+    market: {
+      name: 'Night Market', blurb: 'The awnings bounce. The fireworks are real.',
+      gravity: 1, ice: false,
+      solids: [[60, 705, 470, 455], [1070, 705, 470, 455], [640, 760, 320, 400]],
+      planks: [
+        { x: 170, y: 575, w: 170, bounce: 15.5 }, { x: 1260, y: 575, w: 170, bounce: 15.5 },
+        { x: 700, y: 630, w: 200, bounce: 17.5 },
+        { x: 400, y: 470, w: 190 }, { x: 1010, y: 470, w: 190 },
+        { x: 690, y: 375, w: 220 },
+        { x: 130, y: 350, w: 170 }, { x: 1300, y: 350, w: 170 }
+      ],
+      hazards: [],
+      props: [['barrel', 460, 670], ['barrel', 1140, 670], ['barrel', 800, 340], ['crate', 100, 675], ['crate', 1500, 675]],
+      spawns: [[290, 655], [1310, 655], [495, 420], [1105, 420], [160, 655], [1440, 655], [740, 715], [860, 715]]
+    },
+
+    metro: {
+      name: 'Last Train', blurb: 'When the lights flash, get off the tracks.',
+      gravity: 1, ice: false,
+      solids: [[130, 740, 1340, 420]],
+      planks: [
+        { x: 170, y: 600, w: 250 }, { x: 1180, y: 600, w: 250 }, { x: 570, y: 600, w: 460 },
+        { x: 380, y: 470, w: 190 }, { x: 1030, y: 470, w: 190 },
+        { x: 690, y: 465, w: 220 },
+        { x: 190, y: 345, w: 190 }, { x: 1220, y: 345, w: 190 }, { x: 560, y: 335, w: 480 }
+      ],
+      hazards: [{ type: 'train', y: 616, h: 124, len: 1000, period: 720, at: 260 }],
+      props: [['crate', 640, 570], ['crate', 1250, 570], ['barrel', 320, 705], ['barrel', 1280, 705]],
+      spawns: [[300, 690], [1300, 690], [475, 420], [1125, 420], [650, 690], [950, 690], [240, 550], [1360, 550]]
+    },
+
+    springs: {
+      name: 'Steam Springs', blurb: 'The ground bubbles before it blows.',
+      gravity: 1, ice: false,
+      solids: [[110, 690, 420, 470], [1070, 690, 420, 470], [660, 650, 280, 510]],
+      planks: [
+        { x: 180, y: 555, w: 170 }, { x: 1250, y: 555, w: 170 }, { x: 690, y: 515, w: 220 },
+        { x: 440, y: 440, w: 170 }, { x: 990, y: 440, w: 170 },
+        { x: 200, y: 330, w: 170 }, { x: 1230, y: 330, w: 170 }, { x: 710, y: 315, w: 180 }
+      ],
+      hazards: [
+        { type: 'geyser', x: 558, w: 74, y: 1100, h: 560, period: 520, at: 0 },
+        { type: 'geyser', x: 968, w: 74, y: 1100, h: 560, period: 520, at: 260 },
+        { type: 'geyser', x: 420, w: 70, y: 690, h: 290, period: 620, at: 200 },
+        { type: 'geyser', x: 1110, w: 70, y: 690, h: 290, period: 620, at: 510 },
+        { type: 'geyser', x: 765, w: 70, y: 650, h: 250, period: 700, at: 420 }
+      ],
+      props: [['crate', 180, 660], ['crate', 1420, 660], ['barrel', 800, 285]],
+      spawns: [[250, 640], [1350, 640], [525, 390], [1075, 390], [350, 640], [1250, 640], [700, 600], [900, 600]]
+    },
+
+    gale: {
+      name: 'Gale Deck', blurb: 'Watch the flags. Then hold on.',
+      gravity: 1, ice: false,
+      solids: [[290, 700, 1020, 62]],
+      planks: [
+        { x: 90, y: 620, w: 170 }, { x: 1340, y: 620, w: 170 },
+        { x: 420, y: 570, w: 190 }, { x: 990, y: 570, w: 190 }, { x: 690, y: 540, w: 220 },
+        { x: 250, y: 450, w: 180 }, { x: 1170, y: 450, w: 180 },
+        { x: 540, y: 415, w: 170 }, { x: 890, y: 415, w: 170 }, { x: 720, y: 290, w: 160 }
+      ],
+      hazards: [{ type: 'wind', period: 560, force: 1 }],
+      props: [['crate', 800, 670], ['crate', 845, 670], ['barrel', 450, 665], ['barrel', 1150, 665]],
+      spawns: [[390, 650], [1210, 650], [340, 400], [1260, 400], [560, 650], [1040, 650], [625, 365], [975, 365]]
+    },
+
+    clock: {
+      name: 'Tick Tock Tower', blurb: 'Ride the wheel. Duck the pendulum.',
+      gravity: 1, ice: false,
+      solids: [[100, 700, 350, 460], [1150, 700, 350, 460], [690, 735, 220, 425]],
+      planks: [
+        ...[0, 1, 2, 3, 4].map((i) => ({ x: 735, y: 455, w: 130, spin: 215, period: 960, phase: (i * Math.PI * 2) / 5 })),
+        { x: 210, y: 565, w: 180 }, { x: 1210, y: 565, w: 180 },
+        { x: 330, y: 440, w: 160 }, { x: 1110, y: 440, w: 160 },
+        { x: 150, y: 320, w: 170 }, { x: 1280, y: 320, w: 170 }
+      ],
+      hazards: [{ type: 'ball', x: 800, y: -120, len: 575, amp: 0.62, period: 300, r: 38 }],
+      props: [['crate', 150, 670], ['crate', 195, 670], ['barrel', 1440, 665], ['crate', 800, 700]],
+      spawns: [[300, 650], [1300, 650], [410, 390], [1190, 390], [400, 650], [1200, 650], [235, 270], [1365, 270]]
     }
   };
   NR.STAGE_IDS = Object.keys(NR.STAGES);
@@ -113,16 +197,26 @@
   /** Position of a plank at a tick (top-left corner). */
   NR.plankAt = (p, tick) => {
     if (!p.period) return { x: p.x, y: p.y };
+    if (p.spin) { const a = (tick / p.period) * TAU + (p.phase || 0); return { x: p.x + Math.cos(a) * p.spin, y: p.y + Math.sin(a) * p.spin }; }
     const k = Math.sin((tick / p.period) * TAU + (p.phase || 0));
     return { x: p.x + (p.ax || 0) * k, y: p.y + (p.ay || 0) * k };
   };
 
   const LASER_WARN = 90, LASER_ON = 45;
+  const GEYSER_WARN = 75, GEYSER_ON = 50;
+  const TRAIN_WARN = 120, TRAIN_SPEED = 38;
+
+  /** Gusts: calm, then a warning, then a hard push, left and right in turn. -1..1 */
+  NR.windAt = (stage, tick) => {
+    const h = stage.hazards.find((q) => q.type === 'wind');
+    return h ? NR.hazardAt(h, tick).push : 0;
+  };
 
   /**
    * Where a hazard is, and whether it hurts, at a tick.
    *   circle hazards (ball, saw):  { x, y, r }
-   *   box hazards (lava, laser):   { x, y, w, h, on, warn }  warn runs 0..1
+   *   box hazards (lava, laser, geyser, train):  { x, y, w, h, on, warn }  warn runs 0..1
+   *   wind:  { push, dir, warn }
    */
   NR.hazardAt = (h, tick) => {
     if (h.type === 'ball') {
@@ -142,6 +236,21 @@
       const t = (tick + h.period - h.at) % h.period;
       const on = t >= LASER_WARN && t < LASER_WARN + LASER_ON;
       return { x: h.x, y: h.y, w: h.w, h: h.h, on, warn: t < LASER_WARN ? t / LASER_WARN : 0 };
+    }
+    if (h.type === 'geyser') { // h.y is where it comes out, h.h how high it reaches
+      const t = (tick + h.period - h.at) % h.period, since = t - GEYSER_WARN;
+      const on = since >= 0 && since < GEYSER_ON, tall = on ? h.h * Math.min(1, (since + 1) / 6, (GEYSER_ON - since) / 10) : 0;
+      return { x: h.x, y: h.y - tall, w: h.w, h: tall, on, warn: t < GEYSER_WARN ? t / GEYSER_WARN : 0 };
+    }
+    if (h.type === 'train') { // crosses the whole stage, from alternate sides
+      const n = Math.floor((tick - h.at) / h.period), t = tick - h.at - n * h.period, dir = n % 2 ? -1 : 1;
+      const gone = (t - TRAIN_WARN) * TRAIN_SPEED, on = n >= 0 && gone >= 0 && gone < NR.C.W + 800 + h.len;
+      return { x: dir > 0 ? gone - h.len - 400 : NR.C.W + 400 - gone, y: h.y, w: h.len, h: h.h, dir, on, warn: n >= 0 && t < TRAIN_WARN ? (t + 1) / TRAIN_WARN : 0 };
+    }
+    if (h.type === 'wind') {
+      const t = tick % h.period, dir = Math.floor(tick / h.period) % 2 ? -1 : 1, from = h.period * 0.5, calm = h.period * 0.34;
+      const k = NR.clamp(Math.min((t - from) / 30, (h.period - t) / 30), 0, 1);
+      return { on: false, dir, push: dir * k * h.force, warn: t > calm && t < from ? (t - calm) / (from - calm) : 0 };
     }
     return { on: false }; // icicles are spawned as projectiles by the simulation
   };

@@ -1,5 +1,5 @@
 /*
- * net.js: ONLINE MODE, client side. The host's server.js runs the real match;
+ * net.js: ONLINE MODE, client side. server.js runs the real match;
  * this file sends inputs and turns what comes back into smooth motion.
  *
  *   Other players   are drawn slightly in the past, blended between the two
@@ -28,13 +28,16 @@
   };
 
   class Connection {
-    /** @param {object} on  handlers: welcome, lobby, round, snap, end, error, closed */
-    constructor(url, name, on) {
+    /**
+     * @param {object} on  handlers: welcome, rooms, entered, left, lobby, round, snap, end, closed
+     * @param {object} [skin]  the skin to wear; without one the server gives the slot's default
+     */
+    constructor(url, name, on, skin = null) {
       this.on = on; this.id = null; this.ping = 0; this.open = false;
       const ws = this.ws = new WebSocket(url);
-      this.timer = setTimeout(() => { if (!this.open) this.fail('No answer from that address. Check that the host is running and the port is open.'); }, 8000);
-      ws.onopen = () => this.send({ t: 'hello', v: NR.PROTOCOL, name });
-      ws.onclose = () => this.fail(this.open ? 'Lost connection to the host.' : 'Could not connect. Check the address and that the host is running.');
+      this.timer = setTimeout(() => { if (!this.open) this.fail('No answer from that address. Check that the server is running and the port is open.'); }, 8000);
+      ws.onopen = () => this.send({ t: 'hello', v: NR.PROTOCOL, name, skin });
+      ws.onclose = () => this.fail(this.open ? 'Lost connection to the server.' : 'Could not connect. Check the address and that the server is running.');
       ws.onmessage = (ev) => this.receive(JSON.parse(ev.data));
     }
     send(o) { if (this.ws.readyState === 1) this.ws.send(JSON.stringify(o)); }
@@ -149,7 +152,7 @@
 
       while (this.later.length && this.later[0].tick <= this.renderTick) {
         const { e } = this.later.shift();
-        const predicted = e.id === this.me && this.me !== null && ['jump', 'land', 'swing', 'shot'].includes(e.t);
+        const predicted = e.id === this.me && this.me !== null && ['jump', 'land', 'boing', 'swing', 'shot'].includes(e.t);
         if (!predicted) this.events.push(e);
       }
     }

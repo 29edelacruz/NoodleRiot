@@ -79,6 +79,7 @@
         a = { x: f.x + f.fc * 9 + back * 0.6, y: f.y + 25 - up * 5 };
         b = { x: f.x - f.fc * 7 + back * 1.4, y: f.y + 32 + up * 3 };
       }
+      if (this.tuck > 0) { this.tuck--; if (!f.g) { a = { x: f.x + 9, y: f.y + 17 }; b = { x: f.x - 9, y: f.y + 17 }; } } // second jump
       let footGrip = f.g ? 0.72 : 0.3;
       if (f.ak === 'kick') {
         const e = NR.stabExtend(NR.WEAPONS.kick, f.at), r = 12 + 30 * Math.max(0, e);
@@ -89,7 +90,7 @@
       pull(P.footB, b.x, b.y, f.g ? 0.72 : 0.3, 0.45);
 
       // ---- arms
-      const sx = neck.x, sy = neck.y + 3, w = NR.WEAPONS[f.w];
+      const sx = neck.x, sy = neck.y + 3, held = NR.WEAPONS[f.w], w = held && held.returns && f.am <= 0 ? null : held;
       let h1, h2, grip = 0.42;
       const at = (ang, d) => ({ x: sx + Math.cos(ang) * d, y: sy + Math.sin(ang) * d });
       if (f.ak && f.ak !== 'kick') {
@@ -106,9 +107,10 @@
         }
       } else if (w) {
         const kick = f.kk * 1.1;
-        if (w.kind === 'gun') { h1 = at(f.aim, 20 - kick); h2 = w.len > 32 ? at(f.aim + 0.12 * f.fc, 29 - kick) : at(f.aim + 0.5 * f.fc, 14); grip = 0.75; }
+        if (w.returns) { h1 = at(f.aim - 0.15 * f.fc, 23 - kick); h2 = at(f.aim + 0.95 * f.fc, 19); grip = 0.65; } // a ball spinning over each palm
+        else if (w.kind === 'gun') { h1 = at(f.aim, 20 - kick); h2 = w.len > 32 ? at(f.aim + 0.12 * f.fc, 29 - kick) : at(f.aim + 0.5 * f.fc, 14); grip = 0.75; }
         else if (w.kind === 'bomb') { h1 = at(f.aim - 0.9 * f.fc, 20); h2 = at(f.aim + 0.6 * f.fc, 16); }
-        else { const ang = w.stab ? f.aim : NR.swingAngle(w, 0, f.aim, f.fc); h1 = at(ang, w.stab ? 14 : 20); h2 = w.reach > 62 ? at(ang, w.stab ? 26 : 11) : at(f.aim + 0.7 * f.fc, 13); grip = 0.6; }
+        else { const ang = NR.restAngle(w, f.aim, f.fc); h1 = at(ang, w.stab ? 14 : 20); h2 = w.reach > 62 ? at(ang, w.stab ? 26 : 11) : at(f.aim + 0.7 * f.fc, 13); grip = 0.6; }
       } else {
         // Empty hands: guard when idle, pump when running, flail when falling.
         const swing = Math.sin(this.phase) * 11 * run * f.fc;
@@ -152,9 +154,9 @@
       this.wasGround = 1; this.dip = this.dipV = 0;
     }
 
-    /** Ribbon physics for the headband and scarf. */
+    /** Ribbon physics for the headband, ninja wrap and scarf. */
     stepTail(f) {
-      const neck = this.p.neck, head = this.p.head, scarf = NR.LOOKS[f.slot || 0].gear === 'scarf';
+      const neck = this.p.neck, head = this.p.head, scarf = !!f.skin && f.skin.hat === 'scarf';
       const root = scarf ? { x: neck.x - f.fc * 3, y: neck.y - 2 } : { x: head.x - f.fc * 9, y: head.y - 3 };
       const T = this.tail;
       T[0].x = root.x; T[0].y = root.y;
