@@ -1,6 +1,0 @@
-{
-  "version": "0.0.1",
-  "configurations": [
-    { "name": "noodle-riot", "runtimeExecutable": "node", "runtimeArgs": ["server.js", "3017"], "port": 3017 }
-  ]
-}
