@@ -166,7 +166,7 @@
       NR.input.endTick();
       if (inp.a !== null) inp.a = Math.round(inp.a * 1000) / 1000;
       const frame = { s: ++this.seq, m: inp.m, a: inp.a };
-      this.conn.send({ t: 'i', s: frame.s, m: frame.m, a: frame.a, v: Math.round(this.renderTick) });
+      this.conn.send({ t: 'i', r: this.roundId, s: frame.s, m: frame.m, a: frame.a, v: Math.round(this.renderTick) });
       this.pending.push(frame);
       if (this.pending.length > 90) this.pending.shift();
       this.err.x *= 0.86; this.err.y *= 0.86;
@@ -192,7 +192,7 @@
       const use = !!(this.canPredict && this.ownCur && v.f[i].st !== ST.GONE);
       if (use) {
         const t = this.acc / C.DT, p = this.ownPrev, c = this.ownCur, srv = v.f[i];
-        v.f[i] = Object.assign({}, c, { x: NR.lerp(p.x, c.x, t), y: NR.lerp(p.y, c.y, t), hp: srv.hp, lv: srv.lv, inv: srv.inv, fu: srv.fu });
+        v.f[i] = Object.assign({}, c, { x: NR.lerp(p.x, c.x, t), y: NR.lerp(p.y, c.y, t), hp: srv.hp, lv: srv.lv, inv: srv.inv, fu: srv.fu, sh: srv.sh, bp: srv.bp });
       }
       // Switching between predicted and interpolated: carry the gap over and let it decay.
       if (use !== this.predicting) {

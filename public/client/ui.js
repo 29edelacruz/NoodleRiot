@@ -325,36 +325,39 @@
   S.lobby = () => {
     const L = NR.app.lobby, me = NR.app.conn && NR.app.conn.id;
     if (!L) return h('section', { class: 'screen' }, h('p', { class: 'lead' }, 'Waiting for the server…'));
-    const isHost = L.hostId === me;
+    const isHost = L.hostId === me, boss = NR.app.admin && !isHost; // the owner runs any lobby
+    const runs = isHost || boss;
     const send = (o) => NR.app.conn.send(o);
     const cards = L.slots.map((s, i) => {
-      const o = { canEdit: isHost && !L.playing, setBot: (slot, bot) => send({ t: 'setup', slot, bot }), emptyHint: 'Open slot' };
+      const o = { canEdit: runs && !L.playing, setBot: (slot, bot) => send({ t: 'setup', slot, bot }), emptyHint: 'Open slot' };
       if (!s || s.bot) return slotCard(i, s && { ...s, slot: i }, o);
       return slotCard(i, {
         slot: i, skin: s.skin, name: s.name,
         skinBtn: s.id === me ? btn('Change skin', () => ui.show('skins', { from: 'lobby', player: 0, slot: i }), 'btn small') : null,
         tags: [s.id === me ? 'You' : null, s.id === L.hostId ? 'Host' : null].filter(Boolean),
         sub: s.id === me ? '' : pingText(s), pingId: s.id === me ? null : s.id,
-        promote: isHost && s.id !== me && !L.playing ? () => send({ t: 'promote', id: s.id }) : null,
-        remove: isHost && s.id !== me && !L.playing ? () => send({ t: 'kick', id: s.id }) : null
+        promote: runs && s.id !== me && s.id !== L.hostId && !L.playing ? () => send({ t: 'promote', id: s.id }) : null,
+        remove: runs && s.id !== me && !L.playing ? () => send({ t: 'kick', id: s.id }) : null
       }, o);
     });
     const seated = L.slots.some((s) => s && s.id === me), n = L.slots.filter(Boolean).length;
     return h('section', { class: 'screen wide' },
       h('button', { class: 'back', onclick: sound(() => NR.app.leaveLobby()), 'data-back': 'leave' }, '‹ All lobbies'),
       h('div', { class: 'row spread' }, h('h2', { class: 'given' }, L.name), h('div', { class: 'row' }, NR.app.shareText ? h('code', {}, NR.app.shareText) : null, NR.app.admin ? btn('Admin', () => ui.show('admin', { from: 'lobby' }), 'btn small') : null)),
-      h('p', {}, isHost ? 'You are the host: pick the slots, stage and rules, add bots, then start.' : 'The host picks the slots, stage and rules, and starts the match.'),
+      isHost ? h('p', {}, 'You are the host: pick the slots, stage and rules, add bots, then start.')
+        : boss ? h('div', { class: 'row' }, h('p', { style: { margin: 0 } }, 'You own the game, so you can run this lobby like its host.'), btn('Make me host', () => send({ t: 'promote', id: me }), 'btn small'))
+          : h('p', {}, 'The host picks the slots, stage and rules, and starts the match.'),
       !seated ? h('div', { class: 'note' }, h('p', {}, 'The lobby is full, so you are watching. You get a slot when one frees up.')) : null,
       L.watching.length ? h('p', {}, `Watching: ${L.watching.join(', ')}`) : null,
-      sizePicker(L.slots.length, (size) => send({ t: 'setup', size }), isHost && !L.playing, L.slots.filter((s) => s && !s.bot).length),
+      sizePicker(L.slots.length, (size) => send({ t: 'setup', size }), runs && !L.playing, L.slots.filter((s) => s && !s.bot).length),
       slotGrid(cards),
       h('h3', {}, 'Stage'),
-      stagePicker(L.stage, (id) => send({ t: 'setup', stage: id }), isHost && !L.playing),
+      stagePicker(L.stage, (id) => send({ t: 'setup', stage: id }), runs && !L.playing),
       h('h3', {}, 'Rules'),
-      rulesPicker(L.rules, (rules) => send({ t: 'setup', rules }), isHost && !L.playing),
+      rulesPicker(L.rules, (rules) => send({ t: 'setup', rules }), runs && !L.playing),
       h('div', { class: 'row start' },
         L.playing ? h('p', { class: 'lead' }, 'A match is in progress. You will see it shortly.')
-          : isHost ? [btn('Start match', () => send({ t: 'start' }), 'btn go', { disabled: n < 2 || null }), n < 2 ? h('span', { style: { color: 'var(--dim)' } }, 'Needs two fighters: wait for a friend or add a bot.') : null]
+          : runs ? [btn('Start match', () => send({ t: 'start' }), 'btn go', { disabled: n < 2 || null }), n < 2 ? h('span', { style: { color: 'var(--dim)' } }, 'Needs two fighters: wait for a friend or add a bot.') : null]
             : h('p', { class: 'lead' }, 'Waiting for the host to start…')));
   };
 
@@ -464,7 +467,10 @@
     const input = h('input', { type: 'password', value: '', placeholder: 'nr-…', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off', 'aria-label': 'Owner key',
       onkeydown: (e) => { if (e.key === 'Enter') save(); } });
     const save = () => {
-      if (!NR.isOwnerKey(input.value)) { status.replaceChildren(h('div', { class: 'note bad' }, h('p', {}, 'That is not this game’s owner key.'))); return; }
+      if (!NR.isOwnerKey(input.value)) {
+        status.replaceChildren(h('div', { class: 'note bad' }, h('p', {}, 'That is not this copy’s owner key. If it is yours, this copy of the game was set up with a different key: its host needs the latest version of the game, with your current owner.js.')));
+        return;
+      }
       st.ownerKey = input.value.trim(); NR.saveSettings();
       NR.app.signIn();
       toast('You are signed in as the owner.');
@@ -482,7 +488,7 @@
             h('div', { class: 'row' }, btn('Sign in', save, 'btn go'))]);
   };
 
-  /** The owner's panel: cheats, and everyone on the server. */
+  /** The owner's panel: cheats, tricks in the match, the server, and everyone on it. */
   S.admin = (opts = {}) => {
     const A = NR.app, D = A.adminData, server = !!(A.conn && A.admin), target = A.cheatTarget();
     const inMatch = target !== null && target !== undefined && A.canCheat();
@@ -490,6 +496,8 @@
       A.adminSend({ op: 'list' });
       ui.adminPoll = setInterval(() => { if (ui.current !== 'admin' || !A.conn) { clearInterval(ui.adminPoll); ui.adminPoll = null; return; } A.adminSend({ op: 'list' }); }, 2000);
     }
+    const act = (what, who, said) => () => { A.ownerAct(what, who); if (said) toast(said); };
+
     const cheats = A.canCheat() ? [
       h('h3', {}, 'Cheats'),
       h('p', {}, A.mode === 'local' ? 'For the first person in this match. Nobody else can switch them on.' : 'For your own fighter. They stay on from match to match until you switch them off.'),
@@ -497,42 +505,87 @@
         const on = !!(A.cheats & c.bit);
         return h('div', { class: 'set' }, h('span', {}, c.label, h('small', { class: 'about' }, c.about)),
           h('button', { class: 'toggle' + (on ? ' on' : ''), role: 'switch', 'aria-checked': String(on), 'aria-label': c.label, onclick: sound(() => { A.setCheats(A.cheats ^ c.bit); ui.refresh(); }) }));
-      }),
-      inMatch ? [
-        h('h3', {}, 'In this match'),
-        h('div', { class: 'row' }, btn('Heal me', () => A.ownerAct('heal', target)), twice('Skip round', 'Really skip?', () => A.ownerAct('skip'), 'Ends this round with nobody winning it')),
-        h('h3', {}, 'Give me a weapon'),
-        h('div', { class: 'chips' }, NR.SPAWNABLE.map((k) => h('button', { class: 'chip', onclick: sound(() => { A.ownerAct('give', target, k); toast(`${NR.WEAPONS[k].name} on its way.`); }) }, NR.WEAPONS[k].name))),
-        h('h3', {}, 'Knock someone out'),
-        h('div', { class: 'chips' }, A.game.info.roster.filter((r) => r.id !== target).map((r) => h('button', { class: 'chip', onclick: sound(() => A.ownerAct('smite', r.id)) }, r.name)))
-      ] : h('p', { class: 'note' }, 'Weapons, healing and knock-outs: open Admin from the pause menu during one of your matches.')
+      })
     ] : null;
 
+    let match = null;
+    if (inMatch) {
+      const info = A.game.info, lives = info.rules && info.rules.mode === 'lives';
+      const others = info.roster.filter((r) => r.id !== target);
+      match = [
+        h('h3', {}, 'In this match'),
+        h('div', { class: 'row' },
+          btn('Heal me', act('heal', target, 'Healed.'), 'btn small'),
+          btn('Heal everyone', act('healall', target, 'Everyone is healed.'), 'btn small'),
+          btn('Weapon rain', act('rain', target, 'Weapons incoming.'), 'btn small'),
+          twice(lives ? 'Win the match' : 'Win this round', 'Really?', act('win', target), lives ? 'Ends the match with you as the winner' : 'Ends this round with you taking it'),
+          twice('Skip round', 'Really skip?', act('skip', target), 'Ends this round with nobody winning it')),
+        h('h3', {}, 'Tung Tung Tung Sahur'),
+        h('p', {}, 'Three bat pieces turn anyone into him for 15 seconds. You can skip the pieces and stay him until the round ends.'),
+        h('div', { class: 'row' },
+          btn('Become Tung Tung Tung Sahur', act('sahur', target, 'Tung tung tung…'), 'btn small go'),
+          btn('Change back', act('unsahur', target), 'btn small'),
+          btn('Give me a bat piece', act('piece', target), 'btn small')),
+        h('h3', {}, 'Give me a weapon'),
+        h('div', { class: 'chips' }, NR.SPAWNABLE.map((k) => h('button', { class: 'chip', onclick: sound(() => { A.ownerAct('give', target, k); toast(`${NR.WEAPONS[k].name} on its way.`); }) }, NR.WEAPONS[k].name))),
+        h('h3', {}, 'Everyone else'),
+        others.length ? h('div', { class: 'admin-list' }, others.map((r) => h('div', { class: 'admin-row' },
+          h('div', {}, h('b', { class: 'given' }, r.name), r.bot ? h('small', {}, 'Bot') : null),
+          h('div', { class: 'row' },
+            btn('Launch', act('launch', r.id), 'btn small', { title: 'Throw them high into the air' }),
+            btn('Freeze', act('freeze', r.id, `${r.name} is frozen for 3 seconds.`), 'btn small', { title: 'No moving, jumping or attacking for 3 seconds' }),
+            btn('Heal', act('heal', r.id), 'btn small'),
+            btn('Sahur', act('sahur', r.id), 'btn small', { title: 'Turn them into Tung Tung Tung Sahur until the round ends' }),
+            btn('Knock out', act('smite', r.id), 'btn small'))))) : h('p', {}, 'Nobody.')
+      ];
+    } else if (A.canCheat()) match = h('p', { class: 'note' }, 'Weapons, healing, launching and freezing people: open Admin from the pause menu during one of your matches.');
+
     let people = null;
-    if (A.conn && !A.admin) people = h('div', { class: 'note' }, h('p', {}, 'This server has not accepted you as the owner.'));
-    else if (!A.conn) people = [h('h3', {}, 'People'), h('p', {}, 'Removing, renaming and banning people works on a server: connect with Host online or Join online, then open Admin from the lobby list.')];
+    if (A.conn && !A.admin) {
+      const why = !NR.isOwner() ? [h('p', {}, 'This browser does not have the owner key. Enter it in Settings, then come back.'), btn('Enter key', () => ui.show('ownerkey', opts), 'btn small')]
+        : A.serverHash !== null && A.serverHash !== NR.OWNER_HASH ? [h('p', {}, 'This server runs a different copy of the game, set up with a different owner key, so it cannot tell that it is you.'),
+          h('p', {}, 'Its host needs the latest version of the game with your current owner.js: push it to GitHub, and have them download it again and restart their server.')]
+          : [h('p', {}, 'This server has not accepted your key yet.'), btn('Try again', () => A.signIn(), 'btn small')];
+      people = h('div', { class: 'note' }, why);
+    } else if (!A.conn) people = [h('h3', {}, 'People'), h('p', {}, 'Removing, renaming and banning people works on a server: connect with Host online or Join online, then open Admin from the lobby list or any lobby.')];
     else if (!D) people = h('p', { class: 'lead' }, 'Asking the server…');
     else {
       const when = (t) => (t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'for good');
+      const mins = Math.floor(D.up / 6e4), up = mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`;
+      const say = h('input', { type: 'text', maxlength: 160, placeholder: 'A message for everyone on this server', 'aria-label': 'Message for everyone', onkeydown: (e) => { if (e.key === 'Enter') announce(); } });
+      const announce = () => { const msg = say.value.trim(); if (!msg) return; A.adminSend({ op: 'say', msg }); say.value = ''; toast('Sent to everyone.'); };
+      const lock = h('button', { class: 'toggle' + (D.locked ? ' on' : ''), role: 'switch', 'aria-checked': String(D.locked), 'aria-label': 'Lock the server',
+        onclick: sound(() => { A.adminSend({ op: 'lock', on: !D.locked }); toast(D.locked ? 'Anyone can join again.' : 'Locked: nobody new gets in.'); }) });
+      const joinBtn = (id) => (id !== D.lobby ? btn('Join', () => A.joinAsOwner(id), 'btn small', { title: 'Go into that lobby, even if it is full' }) : null);
       people = [
+        h('h3', {}, 'Server'),
+        h('p', {}, `Up for ${up} · ${D.players.length} ${D.players.length === 1 ? 'person' : 'people'} · ${D.lobbies.length} ${D.lobbies.length === 1 ? 'lobby' : 'lobbies'} · ${D.lobbies.filter((l) => l.playing).length} fighting`),
+        h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, say, btn('Send', announce, 'btn small')),
+        h('div', { class: 'set' }, h('span', {}, 'Lock the server', h('small', { class: 'about' }, 'Nobody new can connect. People already here stay, and you can always get in.')), lock),
         h('h3', {}, `People on this server (${D.players.length})`),
         h('div', { class: 'admin-list' }, D.players.map((p) => {
           const hours = h('select', { 'aria-label': `Ban ${p.name} for` }, [['1', '1 hour'], ['24', '24 hours'], ['168', '1 week'], ['0', 'For good']].map(([v, t]) => h('option', { value: v, selected: v === '24' || null }, t)));
           return h('div', { class: 'admin-row' },
-            h('div', {}, h('b', { class: 'given' }, p.name), p.me ? h('span', { class: 'tag-you' }, 'You') : null,
+            h('div', {}, h('b', { class: 'given' }, p.name), p.me ? h('span', { class: 'tag-you' }, 'You') : null, p.warned ? h('span', { class: 'tag-you tag-warn' }, 'Warned') : null,
               h('small', {}, [p.lobby ? `${p.playing ? 'Fighting in' : 'In'} “${p.lobby}”` : 'Choosing a lobby', p.ip].filter(Boolean).join(' · '))),
             p.me || p.admin ? null : h('div', { class: 'row' },
+              p.lobbyId ? joinBtn(p.lobbyId) : null,
               p.lobby ? btn('Kick', () => A.adminSend({ op: 'kick', id: p.id }), 'btn small', { title: 'Back to the lobby list; they cannot rejoin that lobby' }) : null,
-              twice('Rename', 'Rename?', () => A.adminSend({ op: 'rename', id: p.id }), 'Gives them one of the fighters’ names. If they were warned this week, they are banned for 24 hours instead.'),
+              twice('Disconnect', 'Really?', () => A.adminSend({ op: 'drop', id: p.id }), 'Off the server, but they can come back'),
+              btn('Rename', () => ui.show('rename', { id: p.id, name: p.name, back: opts }), 'btn small', { title: 'Give them a name you choose' }),
+              p.warned ? btn('Clear warning', () => { A.adminSend({ op: 'forgive', id: p.id }); toast(`${p.name}’s warning is gone.`); }, 'btn small', { title: 'Their next inappropriate name only gets a warning, not a ban' }) : null,
               hours, twice('Ban', 'Really ban?', () => A.adminSend({ op: 'ban', id: p.id, hours: Number(hours.value) }), 'Disconnects them and keeps them out')));
         })),
         h('h3', {}, `Lobbies (${D.lobbies.length})`),
         D.lobbies.length ? h('div', { class: 'admin-list' }, D.lobbies.map((l) => h('div', { class: 'admin-row' },
-          h('div', {}, h('b', { class: 'given' }, l.name), h('small', {}, `Host: ${l.host} · ${l.people} ${l.people === 1 ? 'person' : 'people'} · ${l.playing ? 'fighting' : 'in the lobby'}`)),
+          h('div', {}, h('b', { class: 'given' }, l.name), l.id === D.lobby ? h('span', { class: 'tag-you' }, 'You are here') : null,
+            h('small', {}, `Host: ${l.host} · ${l.people} ${l.people === 1 ? 'person' : 'people'} · ${l.size} slots · ${l.playing ? 'fighting' : 'in the lobby'}`)),
           h('div', { class: 'row' },
+            joinBtn(l.id),
+            btn('Rename', () => ui.show('rename', { lobby: l.id, name: l.name, back: opts }), 'btn small'),
             l.playing ? twice('End match', 'End it?', () => A.adminSend({ op: 'stop', lobby: l.id })) : null,
             twice('Close', 'Really close?', () => A.adminSend({ op: 'close', lobby: l.id }), 'Sends everyone in it back to the list'))))) : h('p', {}, 'None open.'),
-        h('h3', {}, `Banned (${D.bans.length})`),
+        h('div', { class: 'row spread' }, h('h3', {}, `Banned (${D.bans.length})`), D.bans.length > 1 ? twice('Unban everyone', 'Really unban all?', () => A.adminSend({ op: 'unbanall' })) : null),
         D.bans.length ? h('div', { class: 'admin-list' }, D.bans.map((b) => h('div', { class: 'admin-row' },
           h('div', {}, h('b', { class: 'given' }, b.name), h('small', {}, [b.reason, b.until ? `until ${when(b.until)}` : 'for good', b.ip].filter(Boolean).join(' · '))),
           btn('Unban', () => A.adminSend({ op: 'unban', ban: b.id }), 'btn small')))) : h('p', {}, 'Nobody.')
@@ -541,7 +594,34 @@
     return h('section', { class: opts.inGame ? 'screen center' : 'screen wide', style: { '--w': 'min(820px, 100vw)', width: opts.inGame ? 'min(760px, 96vw)' : null } },
       back(opts.inGame ? 'pause' : opts.from || 'main'), h('h2', {}, 'Admin'),
       !A.canCheat() && !A.conn ? h('div', { class: 'note' }, h('p', {}, 'Only the owner of the game can use this. Enter the owner key in Settings.')) : null,
-      cheats, people);
+      match, cheats, people);
+  };
+
+  /** The owner renames someone, o = { id, name, back: the admin screen's args }, or a lobby, o = { lobby, name, back } */
+  S.rename = (o) => {
+    const A = NR.app, opts = o.back || {}, isLobby = o.lobby !== undefined;
+    let warn = true;
+    const input = h('input', { type: 'text', maxlength: isLobby ? 24 : 14, value: '', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'New name',
+      placeholder: isLobby ? 'Its host’s name, as in “Yuzu’s lobby”' : 'A fighter’s name, picked for you', onkeydown: (e) => { if (e.key === 'Enter') go(); } });
+    const go = () => {
+      const name = input.value.trim();
+      if (isLobby) A.adminSend({ op: 'lname', lobby: o.lobby, name });
+      else A.adminSend({ op: 'rename', id: o.id, name, warn });
+      toast(name ? `${o.name} is now ${name}.` : isLobby ? `${o.name} is named after its host.` : `${o.name} gets a fighter’s name.`);
+      ui.show('admin', opts);
+    };
+    const warnBtn = h('button', { class: 'toggle on', role: 'switch', 'aria-checked': 'true', 'aria-label': 'Count as a warning',
+      onclick: sound(() => { warn = !warn; warnBtn.classList.toggle('on', warn); warnBtn.setAttribute('aria-checked', String(warn)); }) });
+    return h('section', { class: opts.inGame ? 'screen center' : 'screen', style: { '--w': 'min(640px, 100vw)', width: opts.inGame ? 'min(600px, 94vw)' : null } },
+      back('admin', opts), h('h2', {}, isLobby ? 'Rename lobby' : 'Rename'),
+      h('p', { class: 'lead' }, h('span', {}, 'Now called '), h('b', { class: 'given' }, o.name)),
+      h('label', { class: 'field' }, h('span', {}, `New name (up to ${isLobby ? 24 : 14} characters)`), input),
+      isLobby ? null : [
+        h('div', { class: 'chips' }, NR.LOOKS.map((l) => h('button', { class: 'chip', onclick: sound(() => { input.value = l.name; input.focus(); }) }, l.name))),
+        h('div', { class: 'set', style: { marginTop: '14px' } },
+          h('span', {}, 'Count as a warning', h('small', { class: 'about' }, `For an inappropriate name: if they pick another one within a week, they are banned for 24 hours. Renaming never bans by itself.`)),
+          warnBtn)],
+      h('div', { class: 'row', style: { marginTop: '18px' } }, btn('Rename', go, 'btn go')));
   };
 
   // ---- touch controls
@@ -653,12 +733,14 @@
       h('dt', {}, 'Steel balls'), h('dd', {}, 'Rare. You carry two. A thrown ball ricochets, drills into whoever it hits, whirls them off their feet and spins back to your hand. Grab calls it back early. With both away, you fight with your fists. Each time a hit knocks you over you drop one; grab it again before someone else does.'),
       h('dt', {}, 'Bombs'), h('dd', {}, 'A thrown bomb can be picked up and thrown back, if you are quick.')),
     h('h3', {}, 'Weapons'),
-    h('p', {}, NR.SPAWNABLE.map((k) => NR.WEAPONS[k].name).join(' · ')));
+    h('p', {}, NR.SPAWNABLE.map((k) => NR.WEAPONS[k].name).join(' · ')),
+    h('h3', {}, 'Tung Tung Tung Sahur'),
+    h('p', {}, 'Glowing bat pieces parachute in now and then: run into one to collect it. Three of them turn you into Tung Tung Tung Sahur for 15 seconds: a wooden log with a huge bat that hits very hard, who takes half the damage and knockback. Get knocked out and your pieces fly off for anyone to take.'));
 
   // ---- in game
 
   S.pause = () => {
-    const online = NR.app.mode === 'online', isHost = online && NR.app.lobby && NR.app.lobby.hostId === NR.app.conn.id;
+    const online = NR.app.mode === 'online', isHost = online && ((NR.app.lobby && NR.app.lobby.hostId === NR.app.conn.id) || NR.app.admin);
     return h('section', { class: 'screen center' },
       h('h2', {}, online ? 'Menu' : 'Paused'),
       online ? h('p', {}, 'The match keeps going while this is open.') : null,

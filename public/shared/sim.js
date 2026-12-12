@@ -29,6 +29,8 @@
 
   /** What a steel ball is doing. */
   const BALL = NR.BALL = { FLY: 0, DRILL: 1, RETURN: 2 };
+  // Three bat pieces make Tung Tung Tung Sahur: for TIME ticks, a huge bat and TOUGH times the damage and knockback.
+  const SAHUR = NR.SAHUR = { PIECES: 3, TIME: 15 * C.TICK, TOUGH: 0.5, FOREVER: 1e9 };
 
   const PROPS = {
     crate: { size: 44, hp: 45, density: 0.0011 },
@@ -86,6 +88,7 @@
       this.props = [];
       this.shots = [];
       this.nextDrop = 60;
+      this.nextPiece = C.TICK * (5 + this.rand() * 5); // first bat piece
       if (this.auth) for (const [kind, x, y] of this.stage.props || []) this.addProp(kind, x, y);
     }
 
@@ -111,7 +114,8 @@
         inv: 0, respawn: 0, prev: 0, hazardCd: 0, propCd: 0,
         lastHitBy: null, lastHitT: -999, rewind: 0, hist: [],
         kos: 0, dealt: 0, falls: 0,
-        ch: 0 // the owner's cheats (NR.CHEAT bits); see owner.js
+        ch: 0, // the owner's cheats (NR.CHEAT bits); see owner.js
+        bp: 0, sahur: 0 // bat pieces collected, and ticks left as Tung Tung Tung Sahur
       };
       body.nrF = f;
       Body.setInertia(body, Infinity);
@@ -159,6 +163,7 @@
         this.stepItems();
         this.stepProps();
         this.stepDrops();
+        this.stepPieces();
         this.stepOutcome();
       }
 
@@ -202,6 +207,7 @@
       if (f.comboT > 0 && --f.comboT === 0) f.combo = 0;
       if (f.atk && ++f.atkT >= NR.swingLength(NR.WEAPONS[f.atk])) f.atk = null;
       if (f.brace > 0) f.brace--;
+      if (f.sahur > 0 && --f.sahur === 0 && this.auth) { f.sahur = 1; this.endSahur(f); }
       if (f.fuse > 0 && this.auth && --f.fuse === 0) { // held a lit bomb for too long
         const p = this.hand(f); f.weapon = null;
         this.explode(p.x, p.y, 150, NR.WEAPONS.bomb.dmg, NR.WEAPONS.bomb.kb, f.id);
@@ -340,6 +346,7 @@
       const away = w.returns && f.ammo <= 0;
 
       if (pressed & BTN.GRAB) {
+        if (f.weapon === 'sahurbat') { this.startMelee(f, 'kick'); return; } // the bat cannot be let go
         if (w.returns && this.auth && this.regainBall(f)) return;
         if (w.returns && !(m & BTN.D) && (away || this.ballsOut(f))) { if (this.auth) this.recall(f); return; }
         if (f.weapon) { if (this.auth) this.throwWeapon(f, m & BTN.D ? 'drop' : 'throw'); return; }
@@ -375,7 +382,7 @@
     }
 
     fire(f, w) {
-      f.cd = w.cd; f.kickback = 8;
+      f.cd = f.ch & NR.CHEAT.RAPID ? Math.ceil(w.cd / 3) : w.cd; f.kickback = 8;
       if (!(f.ch & NR.CHEAT.AMMO) || w.returns) f.ammo--;
       const c = Math.cos(f.aim), s = Math.sin(f.aim);
       Body.setVelocity(f.body, { x: f.body.velocity.x - c * w.recoil, y: f.body.velocity.y - s * w.recoil * (f.ground ? 0.6 : 1) });
@@ -523,6 +530,8 @@
       if (f.st === ST.GONE || f.inv > 0 || f.ch & NR.CHEAT.GOD) return;
       const hitter = by !== null && by !== undefined && by !== f.id ? this.fighter(by) : null;
       if (hitter && hitter.ch & NR.CHEAT.POWER && dmg > 0) dmg = Math.max(dmg, f.hp + 1); // one-hit KO
+      if (hitter && hitter.ch & NR.CHEAT.MEGA) { kx *= 2.2; ky = ky * 2.2 - 3; }
+      if (f.sahur > 0) { dmg *= SAHUR.TOUGH; kx *= SAHUR.TOUGH; ky *= SAHUR.TOUGH; }
       const b = f.body;
       const scale = 1 + (1 - Math.max(0, f.hp) / 100) * 0.55; // the hurt fly further
       kx *= scale; ky *= scale;
@@ -553,7 +562,7 @@
         if (steel && f.st === ST.ACTIVE) this.dropBall(f);
         this.ragdoll(f, 22 + kb * 1.6);
         Body.setAngularVelocity(b, NR.clamp(kx * 0.018, -0.35, 0.35));
-        if (kb > 12.5 && f.weapon && !steel) this.throwWeapon(f, 'drop');
+        if (kb > 12.5 && f.weapon && !steel && f.weapon !== 'sahurbat') this.throwWeapon(f, 'drop');
       } else if (f.st === ST.ACTIVE && kb > 0) f.stun = Math.max(f.stun, Math.ceil(5 + kb));
 
       if (f.hp <= 0 && f.st < ST.DEAD) this.kill(f, kind);
@@ -561,6 +570,8 @@
 
     kill(f, cause) {
       f.hp = 0;
+      this.endSahur(f);
+      this.scatterPieces(f, cause);
       if (f.weapon) this.throwWeapon(f, 'drop');
       this.ragdoll(f, 9999);
       f.st = cause === 'fall' ? ST.GONE : ST.DEAD;
@@ -582,7 +593,7 @@
       Body.setAngle(f.body, 0);
       Body.setPosition(f.body, { x: best[0], y: best[1] - 60 });
       Body.setVelocity(f.body, { x: 0, y: 0 });
-      Object.assign(f, { hp: 100, inv: 120, weapon: null, ammo: 0, fuse: 0, lastHitBy: null, hist: [], atk: null, cd: 0, air: 1, brace: 0 });
+      Object.assign(f, { hp: 100, inv: 120, weapon: null, ammo: 0, fuse: 0, lastHitBy: null, hist: [], atk: null, cd: 0, air: 1, brace: 0, sahur: 0, bp: 0 });
       this.emit('spawn', { id: f.id, x: best[0], y: best[1] - 60 });
     }
 
@@ -931,7 +942,7 @@
       let best = null, bd = range;
       for (const it of this.items) {
         const d = Math.hypot(it.body.position.x - f.body.position.x, (it.body.position.y - f.body.position.y) * 0.8);
-        if (d < bd && !(it.flying && it.by === f.id)) { bd = d; best = it; }
+        if (d < bd && it.k !== 'piece' && !(it.flying && it.by === f.id)) { bd = d; best = it; }
       }
       return best;
     }
@@ -1014,13 +1025,69 @@
       const crowd = Math.max(4, this.fighters.length); // more fighters, more weapons
       if (this.over || --this.nextDrop > 0 || this.items.length >= crowd + 3) return;
       this.nextDrop = (150 + this.rand() * 130) * 4 / crowd;
-      let pick = this.rand() * NR.SPAWNABLE.reduce((n, k) => n + NR.WEAPONS[k].odds, 0);
-      const k = NR.SPAWNABLE.find((id) => (pick -= NR.WEAPONS[id].odds) <= 0) || 'bat';
+      this.dropWeapon();
+    }
+
+    /** Parachute one weapon (a random one, by its odds, unless given) onto the stage. */
+    dropWeapon(k) {
+      if (!k) {
+        let pick = this.rand() * NR.SPAWNABLE.reduce((n, id) => n + NR.WEAPONS[id].odds, 0);
+        k = NR.SPAWNABLE.find((id) => (pick -= NR.WEAPONS[id].odds) <= 0) || 'bat';
+      }
       const spots = [...this.solids, ...this.planks.filter((p) => !p.gone)];
       const s = spots[Math.floor(this.rand() * spots.length)];
       const it = this.addItem(k, s.x + s.w * (0.2 + this.rand() * 0.6), -60);
       it.chute = true;
       Body.setAngle(it.body, (this.rand() - 0.5) * 0.4);
+      return it;
+    }
+
+    // ------------------------------------------------ Tung Tung Tung Sahur
+
+    /** Bat pieces parachute in now and then; whoever touches one collects it. */
+    stepPieces() {
+      const pieces = this.items.filter((i) => i.k === 'piece');
+      for (const it of pieces) {
+        const p = it.body.position;
+        const f = this.fighters.find((o) => o.st === ST.ACTIVE && !o.sahur && Math.hypot(p.x - o.body.position.x, (p.y - o.body.position.y) * 0.8) < 44);
+        if (f) { this.removeItem(it); this.collectPiece(f, p); }
+      }
+      if (this.over || this.locked || --this.nextPiece > 0) return;
+      this.nextPiece = C.TICK * (9 + this.rand() * 8);
+      if (pieces.length < 2) this.dropWeapon('piece');
+    }
+
+    collectPiece(f, at) {
+      f.bp++;
+      this.emit('piece', { id: f.id, n: f.bp, x: at.x, y: at.y });
+      if (f.bp >= SAHUR.PIECES) { f.bp = 0; this.becomeSahur(f, SAHUR.TIME); }
+    }
+
+    /** Knocked out: the pieces you had fly off, for anyone to grab. */
+    scatterPieces(f, cause) {
+      const n = f.bp; f.bp = 0;
+      if (cause === 'fall') return; // gone with you
+      const p = f.body.position;
+      for (let i = 0; i < n; i++) {
+        const it = this.addItem('piece', p.x, p.y - 20);
+        Body.setVelocity(it.body, { x: (i - (n - 1) / 2) * 4 + (this.rand() - 0.5) * 2, y: -9 - this.rand() * 3 });
+      }
+    }
+
+    /** Wooden, huge bat, hard to hurt. */
+    becomeSahur(f, ticks) {
+      if (!f || f.st >= ST.DEAD) return;
+      if (f.weapon && f.weapon !== 'sahurbat') this.throwWeapon(f, 'drop');
+      Object.assign(f, { weapon: 'sahurbat', ammo: Infinity, fuse: 0, cd: 10, atk: null, sahur: ticks, hp: 100 });
+      this.emit('sahur', { id: f.id, x: f.body.position.x, y: f.body.position.y });
+    }
+
+    endSahur(f) {
+      if (!f || !f.sahur) return;
+      f.sahur = 0;
+      if (f.weapon === 'sahurbat') { f.weapon = null; f.ammo = 0; }
+      if (f.atk === 'sahurbat') f.atk = null;
+      this.emit('unsahur', { id: f.id, x: f.body.position.x, y: f.body.position.y });
     }
 
     // ------------------------------------------------------- crates and barrels
@@ -1095,7 +1162,7 @@
 
     /** Put a fighter in god mode back on the stage, keeping what they hold. */
     rescue(f) {
-      const keep = { hp: f.hp, weapon: f.weapon, ammo: f.ammo, fuse: f.fuse, lives: f.lives };
+      const keep = { hp: f.hp, weapon: f.weapon, ammo: f.ammo, fuse: f.fuse, lives: f.lives, sahur: f.sahur, bp: f.bp };
       this.respawnFighter(f);
       Object.assign(f, keep, { inv: 30 });
     }
@@ -1103,7 +1170,7 @@
     /** Owner only: hand someone a weapon, fully loaded. */
     give(f, k) {
       const w = NR.WEAPONS[k];
-      if (!f || f.st !== ST.ACTIVE || !w || !w.odds) return;
+      if (!f || f.st !== ST.ACTIVE || !w || !w.odds || f.sahur > 0) return;
       if (f.weapon) this.throwWeapon(f, 'drop');
       Object.assign(f, { weapon: k, ammo: w.kind === 'melee' ? w.uses : w.ammo, fuse: 0, cd: 6 });
       this.emit('pickup', { id: f.id, x: f.body.position.x, y: f.body.position.y - 30, k });
@@ -1121,6 +1188,40 @@
       this.kill(f, 'boom');
       Body.setVelocity(f.body, { x: (this.rand() - 0.5) * 14, y: -20 });
     }
+
+    /** Owner only: throw someone high into the air. */
+    launch(f) {
+      if (!f || f.st >= ST.DEAD) return;
+      const p = f.body.position;
+      this.emit('boom', { x: p.x, y: p.y + 20, r: 40 });
+      this.ragdoll(f, 70);
+      Body.setVelocity(f.body, { x: (this.rand() - 0.5) * 12, y: -26 });
+      Body.setAngularVelocity(f.body, (this.rand() - 0.5) * 0.5);
+    }
+
+    /** Owner only: someone cannot move, jump or attack for three seconds. */
+    freeze(f) {
+      if (!f || f.st !== ST.ACTIVE) return;
+      f.stun = 3 * C.TICK; f.atk = null; f.abuf = 0; f.jbuf = 0;
+      Body.setVelocity(f.body, { x: 0, y: Math.max(0, f.body.velocity.y) });
+      this.emit('spawn', { id: f.id, x: f.body.position.x, y: f.body.position.y });
+    }
+
+    /** Owner only: a shower of weapons. */
+    rain() {
+      const n = Math.max(0, Math.min(8, 40 - this.items.length));
+      for (let i = 0; i < n; i++) this.dropWeapon();
+    }
+
+    /** Owner only: end the round now, won by this fighter. */
+    winRound(f) {
+      if (this.over || !f) return;
+      this.over = true; this.overTick = this.tick; this.winner = f.id;
+      this.emit('roundover', { id: f.id });
+    }
+
+    /** Owner only: a bat piece, as if picked up. */
+    givePiece(f) { if (f && f.st === ST.ACTIVE && !f.sahur) this.collectPiece(f, f.body.position); }
 
     /** Owner only: end the round now, with nobody taking it. */
     skipRound() {
@@ -1140,7 +1241,8 @@
           vx: f.body.velocity.x, vy: f.body.velocity.y, hp: Math.max(0, f.hp), st: f.st,
           aim: f.aim, fc: f.fc, w: f.weapon, am: f.ammo === Infinity ? -1 : f.ammo,
           ak: f.atk, at: f.atkT, aa: f.atkAim, g: f.ground, gx: f.gvx, lv: Math.max(0, f.lives),
-          inv: f.inv, fu: f.fuse, cb: f.combo, kk: f.kickback, wl: f.wallT > 3 ? f.wallDir : 0, rs: f.respawn
+          inv: f.inv, fu: f.fuse, cb: f.combo, kk: f.kickback, wl: f.wallT > 3 ? f.wallDir : 0, rs: f.respawn,
+          sh: f.sahur > 0 ? 1 : 0, bp: f.bp
         })),
         i: this.items.map((i) => ({ id: i.id, k: i.k, x: i.body.position.x, y: i.body.position.y, a: i.body.angle, c: i.chute ? 1 : 0, fu: i.fuse, e: i.ammo <= 0 ? 1 : 0, n: i.ammo })),
         p: this.props.map((p) => ({ id: p.id, k: p.kind, x: p.body.position.x, y: p.body.position.y, a: p.body.angle })),

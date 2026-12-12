@@ -10,18 +10,20 @@
   'use strict';
 
   /** SHA-256 of 'noodle-riot-owner:' + the owner's key. Written by admin-setup.js. */
-  NR.OWNER_HASH = '7302ec0f2565d4b89730891300e039324cd5fa636de4e498fa0ad6173f7144ef';
+  NR.OWNER_HASH = 'ae9fd94049858e55748e30f2c4e90928639478f40787cb81d50f22f5c9b6260d';
 
   /** Cheats, as bits in one number so they fit in a network message. */
-  NR.CHEAT = { GOD: 1, AMMO: 2, FAST: 4, JUMP: 8, POWER: 16 };
+  NR.CHEAT = { GOD: 1, AMMO: 2, FAST: 4, JUMP: 8, POWER: 16, RAPID: 32, MEGA: 64 };
   NR.CHEATS = [
     { bit: 1, label: 'God mode', about: 'No damage, no knockback, and falling off puts you back on the stage.' },
     { bit: 2, label: 'Infinite ammo', about: 'Guns never run dry and melee weapons never break.' },
     { bit: 4, label: 'Super speed', about: 'Run much faster.' },
     { bit: 8, label: 'Moon jump', about: 'Jump far higher, and jump again in mid-air as often as you like.' },
-    { bit: 16, label: 'One-hit KOs', about: 'Anything you hit is knocked out.' }
+    { bit: 16, label: 'One-hit KOs', about: 'Anything you hit is knocked out.' },
+    { bit: 32, label: 'Rapid fire', about: 'Guns fire three times as fast.' },
+    { bit: 64, label: 'Mega knockback', about: 'Your hits send people flying more than twice as far.' }
   ];
-  NR.cleanCheats = (n) => (Number(n) & 31) >>> 0;
+  NR.cleanCheats = (n) => (Number(n) & 127) >>> 0;
 
   // ---- SHA-256, written out so it also works on plain-http pages, where
   // browsers hide their own crypto, and gives the same answer in Node.

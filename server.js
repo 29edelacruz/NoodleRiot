@@ -16,17 +16,21 @@
  *   Lobby   the people in one lobby, its settings, and its match
  *
  * The game's owner (whoever holds the key whose hash is in public/shared/owner.js)
- * is admin on every server: they can remove anyone from any lobby, ban and unban
- * people, rename them, end or close any lobby, and use cheats in their own matches.
+ * is admin on every server running that copy: they can run any lobby they are in
+ * as if they were its host and join any lobby, even a full one; remove, disconnect,
+ * rename, ban and unban people; rename, end or close any lobby; send everyone a
+ * message; lock the server to newcomers; and use cheats and tricks in their matches.
  *
  * Inappropriate names are replaced with one of the fighters' names; trying another
- * within a week earns a 24-hour ban. Bans and those warnings are kept in bans.json.
+ * within a week earns a 24-hour ban. The owner can rename anyone, to a name of their
+ * choosing, with or without that warning; a rename alone never bans. Bans and those warnings are kept in bans.json.
  *
  * Messages are JSON; `t` is the type.
  *   client -> server   hello, ping, rtt, skin, owner (the owner's key, if not sent in hello)
  *                      outside a lobby: create, enter, and on the server's own PC: close
  *                      inside one: exit, i (input), and from its host: setup, start, stop, kick, promote
- *                      from the owner: adm (list, kick, ban, unban, rename, stop, close, cheats, act)
+ *                      from the owner: adm (list, kick, drop, ban, unban, unbanall, rename, forgive, join,
+ *                      lname, stop, close, say, lock, cheats, act)
  *   server -> client   welcome, rooms, pong, error, owner, renamed, notice, adm
  *                      entered, left, lobby, round, s (snapshot), end
  */
@@ -48,6 +52,7 @@ const SNAP_EVERY = 2;       // ticks between snapshots: 30 per second
 const STRIKE_DAYS = 7;      // how long an inappropriate name is remembered
 const NAME_BAN_HOURS = 24;  // the ban for a second one
 const BAN_HOURS = [1, 24, 168, 0]; // what the owner can choose; 0 is for ever
+const OWNER_ACTS = ['give', 'heal', 'healall', 'smite', 'launch', 'freeze', 'rain', 'win', 'skip', 'sahur', 'unsahur', 'piece'];
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
 
 const isLocal = (addr) => /^(::1|127\.|::ffff:127\.)/.test(addr || '');
@@ -140,10 +145,20 @@ class Bans {
 
   remove(id) { const n = this.list.length; this.list = this.list.filter((b) => b.id !== id); if (this.list.length !== n) this.save(); }
 
+  clear() { if (this.list.length) { this.list = []; this.save(); } }
+
+  keys(c) { return [c.cid && 'browser:' + c.cid, !isLocal(c.ip) && 'ip:' + c.ip].filter(Boolean); }
+
+  /** Has this person had a name warning this week? */
+  warned(c) { this.prune(); return this.keys(c).some((k) => this.strikes[k]); }
+
+  /** Take back someone's name warning. */
+  forgive(c) { let n = 0; for (const k of this.keys(c)) if (this.strikes[k]) { delete this.strikes[k]; n++; } if (n) this.save(); }
+
   /** Note an inappropriate name. Returns true if there was already one this week. */
   strike(c) {
     this.prune();
-    const keys = [c.cid && 'browser:' + c.cid, !isLocal(c.ip) && 'ip:' + c.ip].filter(Boolean);
+    const keys = this.keys(c);
     const again = keys.some((k) => this.strikes[k]);
     for (const k of keys) this.strikes[k] = Date.now();
     this.save();
@@ -172,6 +187,8 @@ class Hall {
     this.nextId = 1;
     this.bans = new Bans(o.bans);
     this.ownerHash = o.ownerHash === undefined ? NR.OWNER_HASH : o.ownerHash;
+    this.locked = false; // by the owner: nobody new gets in
+    this.started = Date.now();
   }
 
   /** @param {object} from  origin(): { ip, here } */
@@ -201,6 +218,7 @@ class Hall {
     c.admin = NR.isOwnerKey(d.key, this.ownerHash);
     const ban = !c.admin && this.bans.find(c.ip, c.cid);
     if (ban) { console.log(`  Refused ${cleanName(d.name) || 'someone'}: banned`); return refuse(banText(ban)); }
+    if (this.locked && !c.admin) return refuse('This server is not letting anyone new in right now. Try again later.');
     c.name = cleanName(d.name) || `Player ${c.id}`;
     let renamed = false;
     if (!c.admin && isBadName(c.name)) {
@@ -211,7 +229,8 @@ class Hall {
     c.skin = readSkin(d.skin);
     this.clients.set(c.id, c);
     console.log(`  + ${c.name} joined${c.admin ? ' (the owner)' : ''} (${this.clients.size} connected)`);
-    send(c, { t: 'welcome', id: c.id, owner: c.owner, admin: c.admin });
+    // ownerHash: whose key this server takes, so the owner can tell a different copy of the game.
+    send(c, { t: 'welcome', id: c.id, owner: c.owner, admin: c.admin, ownerHash: this.ownerHash || '' });
     if (renamed) this.renamed(c, `That name is not allowed here, so you are ${c.name}. Another name like that gets you banned for ${NAME_BAN_HOURS} hours.`);
     send(c, this.list());
   }
@@ -253,17 +272,48 @@ class Hall {
       case 'kick':
         if (other && who.lobby) { console.log(`  The owner removed ${who.name} from "${who.lobby.name}"`); who.lobby.removed.add(who.id); who.lobby.expel(who, 'The owner of the game removed you from the lobby.'); }
         break;
+      case 'drop': // off the server, free to come back
+        if (other) { console.log(`  The owner disconnected ${who.name}`); send(who, { t: 'error', msg: 'The owner of the game disconnected you.' }); who.ws.close(); }
+        break;
       case 'ban':
         if (other) this.ban(who, BAN_HOURS.includes(d.hours) ? d.hours : 24, 'Banned by the owner');
         break;
       case 'unban':
         this.bans.remove(d.ban);
         break;
+      case 'unbanall':
+        this.bans.clear();
+        console.log('  The owner lifted every ban');
+        break;
+      case 'forgive':
+        if (who) this.bans.forgive(who);
+        break;
+      case 'join': // any lobby, even a full one or one they were removed from
+        if (!lobby) send(c, { t: 'left', msg: 'That lobby has closed.' });
+        else if (c.lobby === lobby) { send(c, { t: 'entered', id: lobby.id }); lobby.send(true); if (lobby.match) lobby.sendRound(c); }
+        else { if (c.lobby) c.lobby.leave(c); lobby.join(c); }
+        break;
+      case 'lname':
+        if (lobby) { lobby.name = cleanName(d.name, 24) || `${lobby.clients.get(lobby.hostId).name}’s lobby`; lobby.send(); }
+        break;
+      case 'say': {
+        const msg = cleanName(d.msg, 160);
+        if (msg) { console.log(`  The owner says: ${msg}`); for (const o of this.clients.values()) send(o, { t: 'notice', msg, from: 'owner' }); }
+        break;
+      }
+      case 'lock':
+        this.locked = !!d.on;
+        console.log(`  The owner ${this.locked ? 'locked' : 'unlocked'} the server`);
+        break;
       case 'rename':
+        // To the name the owner chose, or a fighter's. Never a ban by itself: with a warning,
+        // the next inappropriate name they choose themselves is.
         if (other) {
-          if (this.offend(who, 'name')) break; // already warned this week: banned
-          who.name = presetName();
-          this.renamed(who, `The owner changed your name to ${who.name}. Another inappropriate name gets you banned for ${NAME_BAN_HOURS} hours.`);
+          const warn = d.warn !== false;
+          who.name = cleanName(d.name) || presetName();
+          if (warn) this.bans.strike(who);
+          console.log(`  The owner renamed someone to ${who.name}${warn ? ', with a warning' : ''}`);
+          this.renamed(who, `The owner changed your name to ${who.name}.` + (warn ? ` Another inappropriate name gets you banned for ${NAME_BAN_HOURS} hours.` : ''));
         }
         break;
       case 'stop':
@@ -277,7 +327,7 @@ class Hall {
         if (match) match.setCheats(c.id, c.cheats);
         break;
       case 'act':
-        if (match && ['give', 'heal', 'smite', 'skip'].includes(d.what)) match.ownerAction(d.what, d.target, String(d.weapon || ''));
+        if (match && OWNER_ACTS.includes(d.what)) match.ownerAction(d.what, d.target, String(d.weapon || ''));
         break;
     }
     send(c, this.adminView(c));
@@ -286,9 +336,12 @@ class Hall {
   /** Everything the owner's panel shows. */
   adminView(c) {
     return {
-      t: 'adm', cheats: c.cheats,
-      players: [...this.clients.values()].map((o) => ({ id: o.id, name: o.name, ip: o.ip, admin: o.admin, me: o === c, lobby: o.lobby ? o.lobby.name : null, playing: !!(o.lobby && o.lobby.match) })),
-      lobbies: [...this.lobbies.values()].map((l) => ({ id: l.id, name: l.name, host: l.clients.get(l.hostId).name, people: l.clients.size, playing: !!l.match })),
+      t: 'adm', cheats: c.cheats, locked: this.locked, up: Date.now() - this.started, lobby: c.lobby ? c.lobby.id : null,
+      players: [...this.clients.values()].map((o) => ({
+        id: o.id, name: o.name, ip: o.ip, admin: o.admin, me: o === c, warned: !o.admin && this.bans.warned(o),
+        lobby: o.lobby ? o.lobby.name : null, lobbyId: o.lobby ? o.lobby.id : null, playing: !!(o.lobby && o.lobby.match)
+      })),
+      lobbies: [...this.lobbies.values()].map((l) => ({ id: l.id, name: l.name, host: l.clients.get(l.hostId).name, people: l.clients.size, size: l.slots.length, playing: !!l.match })),
       bans: this.bans.active().map((b) => ({ id: b.id, name: b.name, ip: b.ip, at: b.at, until: b.until, reason: b.reason }))
     };
   }
@@ -303,6 +356,7 @@ class Hall {
       if (c.admin || c.keyTries++ >= 5) return;
       c.admin = NR.isOwnerKey(d.key, this.ownerHash);
       if (c.admin) console.log(`  ${c.name} signed in as the owner`);
+      if (c.admin && c.lobby) c.lobby.send(true); // they can run it now
       return send(c, { t: 'owner', ok: c.admin });
     }
     if (d.t === 'adm') { if (c.admin) this.admin(c, d); return; }
@@ -327,7 +381,7 @@ class Hall {
   }
 
   enter(c, lobby) {
-    const no = !lobby ? 'That lobby has closed.' : lobby.removed.has(c.id) ? 'The host removed you from that lobby.' : lobby.clients.size >= MAX_IN_LOBBY ? 'That lobby is full.' : null;
+    const no = !lobby ? 'That lobby has closed.' : c.admin ? null : lobby.removed.has(c.id) ? 'The host removed you from that lobby.' : lobby.clients.size >= MAX_IN_LOBBY ? 'That lobby is full.' : null;
     if (no) { send(c, { t: 'left', msg: no }); send(c, this.list()); } else lobby.join(c);
   }
 
@@ -413,7 +467,7 @@ class Lobby {
   receive(c, d) {
     if (d.t === 'i') return this.input(c, d);
     if (d.t === 'exit') return this.expel(c, null);
-    if (c.id !== this.hostId) return;
+    if (c.id !== this.hostId && !c.admin) return; // the owner can run any lobby
 
     if (d.t === 'stop' && this.match) return this.stop();
     if (d.t === 'promote') {
@@ -444,7 +498,9 @@ class Lobby {
   stop() { this.match = null; this.broadcast({ t: 'end', result: null }); this.send(); }
 
   input(c, d) {
-    if (!this.match || !Number.isInteger(d.s) || d.s <= c.ack) return;
+    // Inputs are numbered from 1 again each round; one still on its way from the last
+    // round would otherwise set `ack` so high that every new one looked old.
+    if (!this.match || d.r !== this.roundId || !Number.isInteger(d.s) || d.s <= c.ack) return;
     const a = typeof d.a === 'number' && Number.isFinite(d.a) ? NR.wrapAngle(d.a % (Math.PI * 2)) : null;
     c.queue.push({ s: d.s, m: d.m & 255, a });
     if (c.queue.length > 30) c.queue.splice(0, c.queue.length - 30);

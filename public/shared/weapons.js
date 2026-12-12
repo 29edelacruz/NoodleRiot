@@ -46,6 +46,10 @@
 
     // --- throwable ---
     steel:   { name: 'Steel Balls', kind: 'gun', shot: 'ball', returns: true, dmg: 3, kb: 1.2, speed: 15, spread: 0.01, n: 1, cd: 40, ammo: 2, recoil: 0.6, len: 26, thr: 14, w: 30, h: 15, odds: 3 },
+    // --- Tung Tung Tung Sahur (see Sim.stepPieces): never spawned as weapons ---
+    sahurbat: { name: 'Sahur’s Bat', kind: 'melee', dmg: 34, kb: 21, reach: 104, rad: 17, arc: 2.9, wind: 9, act: 8, rec: 15, uses: Infinity, thr: 0, w: 90, h: 18 },
+    piece:   { name: 'Bat piece', kind: 'piece', ammo: 1, thr: 0, w: 30, h: 14 },
+
     bomb:    { name: 'Dumpling Bomb', kind: 'bomb', dmg: 52, kb: 18, fuse: 95, ammo: 1, thr: 8, w: 22, h: 22, round: true, odds: 11 }
   };
 

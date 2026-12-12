@@ -414,6 +414,21 @@
     disc(g) { bar(g, '#5d5a66', -4, 0, 9, 12); bar(g, '#ef7fb0', -8, -6, 26, 9); g.beginPath(); g.ellipse(25, -5, 13, 5, 0, 0, TAU); inked(g, '#e8edf2'); },
     rocket(g) { bar(g, '#5d5a66', 2, 3, 8, 12); bar(g, '#e36b2c', -18, -10, 48, 17, 7); poly(g, [[28, -8], [42, -14], [42, 11], [28, 5]]); inked(g, '#f7b23b'); g.beginPath(); g.arc(2, -10, 8, Math.PI, 0); g.lineWidth = 4; g.strokeStyle = INK; g.stroke(); },
     steel(g, o) { if (o.n === 1) steelBall(g, 0, 0, 0.6); else { steelBall(g, -7.5, 0, 0.6); steelBall(g, 7.5, 0, 2); } },
+    // Tung Tung Tung Sahur's bat: long, thick, plain wood.
+    sahurbat(g) {
+      poly(g, [[-10, -4], [22, -6], [62, -11], [84, -11], [90, -6], [90, 6], [84, 11], [62, 11], [22, 6], [-10, 4]]); inked(g, '#c98a4b');
+      g.strokeStyle = '#8a5a2e'; g.lineWidth = 2; g.lineCap = 'round';
+      for (const [x0, x1, y] of [[28, 58, -3], [44, 80, 4], [64, 86, -6]]) { g.beginPath(); g.moveTo(x0, y); g.quadraticCurveTo((x0 + x1) / 2, y + 2, x1, y); g.stroke(); }
+      g.fillStyle = '#8a5a2e'; g.beginPath(); g.ellipse(72, 1, 4, 2.6, 0, 0, TAU); g.fill();
+    },
+    // A piece of a bat, broken at both ends, glowing so it stands out from weapons.
+    piece(g, o) {
+      const t = (o.tick || 0) * 0.1;
+      g.fillStyle = 'rgba(255, 214, 74, 0.35)'; disc(g, 0, 0, 20 + Math.sin(t) * 3); g.fill();
+      poly(g, [[-15, -6], [-10, -3], [-14, 0], [-9, 3], [-14, 6], [12, 7], [9, 3], [15, 1], [10, -2], [14, -7]]); inked(g, '#d99550', 4);
+      g.strokeStyle = '#8a5a2e'; g.lineWidth = 1.8; g.beginPath(); g.moveTo(-6, -2); g.quadraticCurveTo(1, 0, 8, -3); g.stroke();
+      g.fillStyle = '#fff6c2'; for (let i = 0; i < 3; i++) { const a = t * 0.7 + (i * TAU) / 3; disc(g, Math.cos(a) * 19, Math.sin(a) * 12, 1.8); g.fill(); }
+    },
     bomb(g, o) {
       g.beginPath(); g.arc(0, 1, 12, 0, TAU); inked(g, '#f6ead2');
       g.strokeStyle = '#c9a877'; g.lineWidth = 2.2; for (const a of [-0.7, 0, 0.7]) { g.beginPath(); g.moveTo(a * 3, -10); g.quadraticCurveTo(a * 11, -6, a * 12, -1); g.stroke(); }
@@ -436,7 +451,7 @@
     g.restore();
   }
 
-  const CENTER = { whip: 14, pan: 22, fan: 24, torch: 11, mortar: 9, bow: 8, steel: 0, bat: 20, blade: 16, spear: 22, mallet: 24, pistol: 11, scatter: 12, rattler: 12, disc: 12, rocket: 12, bomb: 0 };
+  const CENTER = { whip: 14, pan: 22, fan: 24, torch: 11, mortar: 9, bow: 8, steel: 0, bat: 20, blade: 16, spear: 22, mallet: 24, pistol: 11, scatter: 12, rattler: 12, disc: 12, rocket: 12, bomb: 0, sahurbat: 40, piece: 0 };
 
   /** Draw a weapon. With o.center it is drawn around its middle (on the floor, in the HUD). */
   function weapon(g, k, x, y, a, o = {}) {
@@ -457,7 +472,7 @@
       g.fillStyle = '#ff4b3e'; g.beginPath(); g.moveTo(i.x - 10, i.y - 48); g.quadraticCurveTo(i.x, i.y - 82, i.x + 10, i.y - 48); g.fill();
     }
     if (i.e) g.globalAlpha = 0.5;
-    weapon(g, i.k, i.x, i.y, i.a, { center: true, fuse: i.fu, n: i.n, flip: Math.cos(i.a) < 0 && i.k !== 'bomb' });
+    weapon(g, i.k, i.x, i.y, i.a, { center: true, fuse: i.fu, n: i.n, flip: Math.cos(i.a) < 0 && i.k !== 'bomb', tick: performance.now() / 16 });
     g.globalAlpha = 1;
   }
 
@@ -636,11 +651,54 @@
     g.setLineDash([]);
   }
 
+  const WOOD = '#d39a5c', GRAIN = '#8a5a2e';
+
+  /** Tung Tung Tung Sahur: a standing log with skinny arms and legs and a huge bat. */
+  function sahur(g, f, rig, tick) {
+    const P = rig.p, active = f.st === NR.ST.ACTIVE, color = rig.flash > 0 ? '#ffffff' : WOOD;
+    g.save();
+    g.translate(P.hip.x, P.hip.y); g.scale(1.18, 1.18); g.translate(-P.hip.x, -P.hip.y); // a little bigger than everyone
+    if (f.inv && Math.floor(tick / 4) % 2) g.globalAlpha = 0.45;
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    // Legs, then the bat, then the log in front of it, then the arms on top.
+    const limbs = (legs) => {
+      g.beginPath();
+      for (const [r, m, e] of NR.LIMBS) if ((r === 'hip') === legs) noodle(g, r === 'neck' ? { x: P.neck.x, y: P.neck.y + 6 } : P[r], P[m], P[e]);
+      g.strokeStyle = INK; g.lineWidth = 10; g.stroke(); g.strokeStyle = color; g.lineWidth = 5; g.stroke();
+    };
+    limbs(true);
+    holding(g, f, rig, tick, color, null);
+    g.lineCap = 'round'; g.lineJoin = 'round';
+
+    // The log, from below the hips to above where the head would be.
+    const up = Math.atan2(P.head.y - P.hip.y, P.head.x - P.hip.x) + Math.PI / 2, len = Math.hypot(P.head.x - P.hip.x, P.head.y - P.hip.y);
+    g.save(); g.translate(P.hip.x, P.hip.y); g.rotate(up);
+    const top = -len - 20, w = 17;
+    g.beginPath(); g.roundRect(-w, top, w * 2, len + 30, [14, 14, 6, 6]); inked(g, color);
+    if (!rig.flash) {
+      g.strokeStyle = GRAIN; g.lineWidth = 1.8;
+      for (const x of [-9, 1, 9]) { g.beginPath(); g.moveTo(x, top + 26); g.bezierCurveTo(x + 3, top + 40, x - 3, 0, x + 1, 6); g.stroke(); }
+      g.fillStyle = GRAIN; g.beginPath(); g.ellipse(-6, -10, 3.2, 5, 0, 0, TAU); g.fill();
+      g.beginPath(); g.ellipse(0, top + 3, w - 5, 3, 0, 0, TAU); g.stroke(); // the cut top
+    }
+    // Face: wide staring eyes under one long brow, and a small flat mouth.
+    const fx = active ? Math.cos(f.aim) * 4 : 0, fy = top + 16;
+    g.save(); g.translate(0, fy); g.scale(1.35, 1.35); eyes(g, 'wide', fx / 1.35, 0, rig.blink % 190 < 6, !active); g.restore();
+    g.strokeStyle = INK; g.lineWidth = 3; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(fx - 12, fy - 9); g.quadraticCurveTo(fx, fy - 13, fx + 12, fy - 9); g.stroke();
+    g.beginPath(); g.moveTo(fx - 4, fy + 11); g.lineTo(fx + 4, fy + 11); g.stroke();
+    g.restore();
+
+    limbs(false);
+    g.restore();
+  }
+
   /** A whole fighter. `f.skin` is a checked skin (see shared/skins.js). */
   function fighter(g, f, rig, tick) {
+    if (f.sh) { sahur(g, f, rig, tick); return; }
     const P = rig.p, skin = f.skin, color = rig.flash > 0 ? '#ffffff' : skin.body;
     if (f.inv && Math.floor(tick / 4) % 2) g.globalAlpha = 0.45;
-    const wpn = NR.WEAPONS[f.w], active = f.st === NR.ST.ACTIVE;
+    const active = f.st === NR.ST.ACTIVE;
 
     if (skin.hat === 'headband' || skin.hat === 'ninja') ribbon(g, rig.tail, 4, skin.accent);
 
@@ -665,7 +723,13 @@
     eyes(g, skin.eyes, active ? Math.cos(f.aim) * 4.4 : 0, active ? Math.sin(f.aim) * 3 + 1 : 1, rig.blink % 190 < 6, !active);
     g.restore();
 
-    // Weapon in hand
+    holding(g, f, rig, tick, color, skin);
+    g.globalAlpha = 1;
+  }
+
+  /** What a fighter has in hand, and the hand itself. */
+  function holding(g, f, rig, tick, color, skin) {
+    const P = rig.p, wpn = NR.WEAPONS[f.w], active = f.st === NR.ST.ACTIVE;
     if (wpn && wpn.returns) {
       if (active) { if (f.am > 1) steelBall(g, P.handB.x, P.handB.y - 5, -tick * 0.5); if (f.am > 0) steelBall(g, P.handA.x, P.handA.y - 5, tick * 0.5); }
     } else if (wpn && active) {
@@ -678,12 +742,13 @@
       // Motion smear on the damaging part of a swing
       if (f.ak === f.w && !wpn.stab && f.at >= wpn.wind && f.at < wpn.wind + wpn.act + 2) {
         const from = NR.swingAngle(wpn, wpn.wind, f.aa, f.fc), sx = P.neck.x, sy = P.neck.y + 3;
-        g.globalAlpha = 0.5; g.fillStyle = '#fffaf0'; g.beginPath();
+        const alpha = g.globalAlpha;
+        g.globalAlpha = alpha * 0.5; g.fillStyle = '#fffaf0'; g.beginPath();
         g.arc(sx, sy, wpn.reach + 6, from, a, f.fc < 0); g.arc(sx, sy, wpn.reach * 0.62, a, NR.lerp(from, a, 0.3), f.fc > 0); g.fill();
+        g.globalAlpha = alpha;
       }
-      g.fillStyle = skin.pattern === 'socks' && !rig.flash ? skin.accent : color; disc(g, hand.x, hand.y, 4.6); g.fill();
+      g.fillStyle = skin && skin.pattern === 'socks' && !rig.flash ? skin.accent : color; disc(g, hand.x, hand.y, 4.6); g.fill();
     }
-    g.globalAlpha = 1;
   }
 
   /** Just a head, for the HUD and menus. */

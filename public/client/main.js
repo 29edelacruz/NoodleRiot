@@ -43,7 +43,8 @@
     // online: the connection, whether this is the server's own PC, the list of lobbies, and the one we are in
     conn: null, owner: false, rooms: [], inLobby: false, creating: false, lobby: null,
     // the game's owner: admin on the server we are connected to, what the admin panel shows, and cheats
-    admin: false, adminData: null, cheats: 0,
+    // serverHash: whose key the server takes (not ours: it runs a different copy of the game)
+    admin: false, adminData: null, cheats: 0, serverHash: null,
     localSetup: { slots: [NR.touch.wanted() ? { device: 'touch' } : { device: 'wasd', mouse: true }, { bot: 'normal' }, null, null], stage: 'random', rules: { mode: 'rounds', target: 3 } }
   };
 
@@ -123,6 +124,16 @@
     else if (app.mode === 'local' && NR.isOwner()) app.game.match.ownerAction(what, target, weapon);
   };
 
+  /** The owner joins any lobby on the server, even a full one, from the admin panel. */
+  app.joinAsOwner = (id) => {
+    if (!app.conn || !app.admin) return;
+    app.stopGame(); setPlaying(false);
+    app.mode = 'menu'; renderer.reset();
+    app.inLobby = false; app.lobby = null; app.creating = true; // ignore the old lobby until 'entered'
+    app.adminSend({ op: 'join', lobby: id });
+    ui.show('lobby');
+  };
+
   /** The owner typed their key in while connected: tell the server. */
   app.signIn = () => { if (app.conn && !app.admin && NR.isOwner()) app.conn.send({ t: 'owner', key: NR.settings.ownerKey }); };
 
@@ -183,11 +194,12 @@
     NR.settings.name = (name || '').trim(); NR.saveSettings();
     if (app.conn) app.conn.close();
     app.lobby = null; app.inLobby = false; app.rooms = []; app.creating = !!create;
-    app.shareText = ''; app.admin = false; app.adminData = null;
+    app.shareText = ''; app.admin = false; app.adminData = null; app.serverHash = null;
     const conn = app.conn = new NR.Connection(url, NR.settings.name || 'Player', {
       welcome: (d) => {
         app.owner = d.owner;
         app.admin = !!d.admin;
+        app.serverHash = typeof d.ownerHash === 'string' ? d.ownerHash : null;
         if (app.admin) app.adminSend({ op: 'cheats', bits: app.cheats });
         if (create) conn.send(create);
         app.serverInfo().then((info) => {
@@ -215,7 +227,7 @@
         const before = app.lobby;
         app.lobby = d;
         if (before && before.hostId !== d.hostId && d.hostId === conn.id) ui.toast('You are now the host of this lobby.', 4000);
-        if (app.mode === 'online' || ui.current === 'results' || ui.current === 'skins' || ui.current === 'admin') return;
+        if (app.mode === 'online' || ui.current === 'results' || ui.current === 'skins' || ui.current === 'admin' || ui.current === 'rename') return;
         // The server repeats the lobby every second to refresh pings. Rebuilding the
         // screen each time would flicker and swallow clicks, so only do it for real changes.
         if (ui.current === 'lobby' && before && lobbyKey(before) === lobbyKey(d)) ui.updatePings(d);
@@ -240,7 +252,7 @@
       },
       // The server would not have our name: use the one it gave, so it is not sent again.
       renamed: (d) => { NR.settings.name = d.name; NR.saveSettings(); ui.toast(d.msg, 7000); },
-      notice: (d) => ui.toast(d.msg, 6000),
+      notice: (d) => ui.toast(d.from === 'owner' ? `From the owner: ${d.msg}` : d.msg, d.from === 'owner' ? 9000 : 6000),
       adm: (d) => {
         const same = JSON.stringify(app.adminData) === JSON.stringify(d);
         app.adminData = d; app.cheats = d.cheats;

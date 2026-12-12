@@ -11,7 +11,7 @@
   // [field, decimal places]; null means "send as is"
   const SHAPES = {
     f: [['id', null], ['x', 1], ['y', 1], ['a', 2], ['vx', 1], ['vy', 1], ['hp', 0], ['st', 0], ['aim', 2], ['fc', 0], ['w', null], ['am', 0],
-      ['ak', null], ['at', 0], ['aa', 2], ['g', 0], ['gx', 1], ['lv', 0], ['inv', 0], ['fu', 0], ['cb', 0], ['kk', 0], ['wl', 0], ['rs', 0]],
+      ['ak', null], ['at', 0], ['aa', 2], ['g', 0], ['gx', 1], ['lv', 0], ['inv', 0], ['fu', 0], ['cb', 0], ['kk', 0], ['wl', 0], ['rs', 0], ['sh', 0], ['bp', 0]],
     i: [['id', null], ['k', null], ['x', 1], ['y', 1], ['a', 2], ['c', 0], ['fu', 0], ['e', 0], ['n', 0]],
     p: [['id', null], ['k', null], ['x', 1], ['y', 1], ['a', 2]],
     b: [['id', null], ['k', null], ['x', 1], ['y', 1], ['vx', 1], ['vy', 1], ['m', 0]]

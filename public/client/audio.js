@@ -89,6 +89,9 @@
     win: () => [523, 659, 784, 1047].forEach((f, i) => tone(0, 'square', f, f, 0.2, 0.13, i * 0.1)),
     draw: () => [392, 330, 262].forEach((f, i) => tone(0, 'square', f, f, 0.22, 0.12, i * 0.14)),
     move: () => tone(0, 'triangle', 660, 700, 0.04, 0.1),
+    // Tung Tung Tung Sahur: three knocks on wood, then a low drum.
+    tung: (p) => { for (let i = 0; i < 3; i++) { tone(p, 'triangle', 330, 150, 0.12, 0.5, i * 0.2); hiss(p, 'bandpass', 1500, 600, 0.06, 0.5, 4, i * 0.2); } tone(p, 'sine', 110, 55, 0.5, 0.7, 0.62); },
+    knock: (p) => { tone(p, 'triangle', 420, 200, 0.09, 0.35); hiss(p, 'bandpass', 1800, 800, 0.05, 0.35, 4); },
     ok: () => { tone(0, 'square', 440, 460, 0.05, 0.1); tone(0, 'square', 660, 680, 0.08, 0.1, 0.05); }
   };
 

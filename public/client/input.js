@@ -23,6 +23,19 @@
   const tapped = new Set(); // keys pressed since the last tick, so quick taps are never lost
   const mouse = { x: 0, y: 0, left: false, right: false, tapL: false, tapR: false, moved: false };
   let usingPad = null; // online: the controller being played with, if any
+  // How each controller looked when a key or the mouse last took over. A controller only
+  // takes over again by changing from that, so one whose stick drifts, or whose triggers
+  // rest half-pressed, cannot lock the keyboard out.
+  const rest = {};
+  const look = (pad) => ({ b: pad.buttons.map((b) => b.pressed), a: [...pad.axes] });
+  function keysTakeOver() {
+    usingPad = null;
+    if (NR.pads) for (const { device, pad } of NR.pads.list()) rest[device] = look(pad);
+  }
+  function touched(device, pad) {
+    const r = rest[device] || (rest[device] = look(pad));
+    return pad.buttons.some((b, i) => b.pressed && !r.b[i]) || pad.axes.some((v, i) => Math.abs(v - (r.a[i] || 0)) > 0.35);
+  }
   let binds = load();
 
   function load() {
@@ -42,7 +55,7 @@
 
   addEventListener('keydown', (e) => {
     if (e.target.matches && e.target.matches('input, select, textarea')) return;
-    usingPad = null;
+    keysTakeOver();
     if (!e.repeat) { down.add(e.code); tapped.add(e.code); }
     if (NR.input.playing && !['F5', 'F11', 'F12', 'Escape'].includes(e.code) && !e.ctrlKey && !e.metaKey) e.preventDefault();
   });
@@ -51,7 +64,7 @@
   addEventListener('mousemove', (e) => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.moved = true; });
   addEventListener('mousedown', (e) => {
     if (e.target.id !== 'game') return;
-    usingPad = null;
+    keysTakeOver();
     if (e.button === 0) mouse.left = mouse.tapL = true;
     if (e.button === 2) mouse.right = mouse.tapR = true;
   });
@@ -87,7 +100,7 @@
   function readAny(aimFrom) {
     const touch = NR.touch;
     if (touch && touch.active()) { usingPad = null; return touch.read(); }
-    const busy = NR.pads.list().filter((p) => NR.pads.active(p.pad)).map((p) => p.device);
+    const busy = NR.pads.list().filter((p) => NR.pads.active(p.pad) && (p.device === usingPad || touched(p.device, p.pad))).map((p) => p.device);
     if (busy.length && !busy.includes(usingPad)) { usingPad = busy[0]; if (touch) touch.inUse = false; }
     if (usingPad && !NR.pads.get(usingPad)) usingPad = null;
     if (usingPad) return NR.pads.read(usingPad);

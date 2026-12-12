@@ -58,6 +58,8 @@ Up to four Xbox, PlayStation, Switch or generic controllers (so with the four ke
 ### Weapons
 Melee: Bat, Cleaver, Skewer (long thrust), Mallet (slow, huge knockback), Noodle Whip (long reach, pulls people towards you), Frying Pan (shots bounce off it when it is pointed at them), Storm Fan (blows people away). Guns: Pepperbox, Scattergun, Rattler (automatic), Lid Flinger (bouncing discs), Kettle Cannon (rockets), Sugar Torch (short-range flames), Mochi Mortar (sticks to people and walls, then pops), Chopstick Bow (goes through people). Throwable: Dumpling Bomb (can be caught and thrown back) and Steel Balls. Melee weapons wear out; guns have limited ammo.
 
+**Tung Tung Tung Sahur.** Glowing bat pieces parachute in every 10–20 seconds; run into one to collect it (the HUD shows how many you have). Three turn you into Tung Tung Tung Sahur for 15 seconds: a wooden log with a huge bat that hits very hard, who takes half the damage and knockback and cannot drop the bat. Get knocked out and your pieces fly off for anyone to take.
+
 **Steel Balls** (a nod to Gyro Zeppeli) are the rarest drop. You carry two. A thrown ball ricochets off walls, drills into whoever it hits, whirls them off their feet and spins back to your hand, so they never run out. **Grab** calls a ball back early. With both away you fight with your fists. Each time a hit knocks you over you drop one of them; grab it to have two again. If you are knocked out or drop them, they fall to the floor for anyone to take.
 
 ### Stages
@@ -113,11 +115,17 @@ Whoever plays on the server PC itself (through `localhost`) can also **Close** a
 The game has one owner, who holds a secret **owner key**. Make it once with `node admin-setup.js`: the key goes in `owner-key.txt` (ignored by git; keep it secret), and only a hash of it goes in `public/shared/owner.js`, which is committed. Every copy of the game and every server running it then recognises the owner, and nobody else. `node admin-setup.js --new` replaces a key that got out.
 
 In the game, **Settings → Owner key** signs a browser in. The owner then gets **Admin** (main menu, the lobby list, a lobby, and the pause menu):
-- **Cheats**, in the owner's own matches only: God mode, Infinite ammo, Super speed, Moon jump, One-hit KOs. In a match: heal, pick any weapon, knock anyone out, skip the round. Online the server applies them, so nobody else can switch them on.
-- **People**: everyone on the server and where they are. **Kick** removes someone from their lobby (they cannot rejoin it), **Rename** gives them a fighter's name, **Ban** for an hour, a day, a week or for good. Lobby hosts cannot kick the owner, and nobody can ban them.
-- **Lobbies**: end any match, close any lobby. **Banned**: the ban list, with **Unban**.
+- **Cheats**, in the owner's own matches only: God mode, Infinite ammo, Super speed, Moon jump, One-hit KOs, Rapid fire, Mega knockback. Online the server applies them, so nobody else can switch them on.
+- **Tung Tung Tung Sahur**: become him for the rest of the round (or change back), turn anyone else into him, or give yourself a bat piece.
+- **In a match**: heal yourself or everyone, a weapon rain, any weapon in your hands, win the round (in lives mode, the match) or skip it, and for anyone else: launch them into the air, freeze them for 3 seconds, heal them or knock them out.
+- **Any lobby**: the owner runs whatever lobby they are in as if they were its host (slots, bots, stage, rules, starting and ending matches, removing people), and can make themselves host. **Join** gets them into any lobby, even one they were removed from.
+- **Server**: how long it has been up and how busy it is, a **message to everyone** on it, and **Lock**, which keeps anyone new out (the owner can always get in).
+- **People**: everyone on the server and where they are. **Kick** removes someone from their lobby (they cannot rejoin it), **Disconnect** takes them off the server (they can come back), **Rename** gives them a name you type or pick (or a fighter's name), **Clear warning** takes back a name warning, **Ban** for an hour, a day, a week or for good. Lobby hosts cannot kick the owner, and nobody can ban them.
+- **Lobbies**: join, rename, end the match, close. **Banned**: the ban list, with **Unban** and **Unban everyone**.
 
-Names are checked: an inappropriate name or lobby name is replaced (a player becomes, say, *Yuzu*) with a warning, and another one within a week is a 24-hour ban. A rename by the owner counts as that warning. Bans stick to the player's address and their browser, and are kept in `bans.json` next to `server.js`.
+A server only knows the owner whose key hash is in *its* copy of `owner.js`. After making a new key, push `owner.js`: friends who host need that version (and a restart) before their servers recognise you. The admin panel says so when a server runs a copy with a different key.
+
+Names are checked: an inappropriate name or lobby name is replaced (a player becomes, say, *Yuzu*) with a warning, and another one within a week is a 24-hour ban. A rename by the owner can count as that warning (a switch on the Rename screen, on unless you turn it off); renaming alone never bans anyone. Bans stick to the player's address and their browser, and are kept in `bans.json` next to `server.js`.
 
 > Fair warning: the code is open, so anyone can change their own copy, or run a server with the check taken out. What the owner key guarantees is that nobody else is admin on a server running this game unchanged, and that the key itself is never in the repository.
 
@@ -179,7 +187,7 @@ test/                headless tests: npm test
 
 **Physics.** Each fighter is one Matter.js capsule, held upright while in control and released to tumble when hit hard. The arms, legs, head and headgear are a verlet rig simulated on each screen (`rig.js`), springy while in control and fully limp when knocked down. They are cosmetic, so the network only carries the capsule, and every hit is decided by shapes the server knows about. Jump-through platforms and projectiles are handled outside Matter, since it has neither one-way platforms nor swept bullets.
 
-**Tests.** `npm test` runs headless checks: movement, jump-through platforms, every weapon, the second jump and perfect jump, going limp, steel ball flight, return and dropping, stage hazards, skin checking, ragdoll and recovery, lives and rounds, four-bot matches to completion on every stage in both modes, eight fighters on every stage, and end-to-end online play over real WebSockets: a match with simulated lag that measures prediction error against the server, skins shared between players, steel balls, several lobbies with different hosts at once, handing over a lobby, and an eight-person match. The owner's key, cheats, kicking, banning, unbanning and the name filter are tested too.
+**Tests.** `npm test` runs headless checks: movement, jump-through platforms, every weapon, the second jump and perfect jump, going limp, steel ball flight, return and dropping, stage hazards, skin checking, ragdoll and recovery, lives and rounds, four-bot matches to completion on every stage in both modes, eight fighters on every stage, and end-to-end online play over real WebSockets: a match with simulated lag that measures prediction error against the server, skins shared between players, steel balls, several lobbies with different hosts at once, handing over a lobby, and an eight-person match. The owner's key, cheats and tricks, running other people's lobbies, kicking, disconnecting, banning, unbanning, locking the server and the name filter are tested too.
 
 ## Credits and licences
 - Code and drawings: original, written for this project.

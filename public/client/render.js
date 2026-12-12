@@ -192,7 +192,12 @@
         // Weapon
         g.textAlign = 'left'; g.font = `500 ${14 * k}px ${BODY}`; g.fillStyle = T.dim;
         const wp = NR.WEAPONS[f.w];
-        g.fillText(clip(g, out ? 'Out' : wp ? `${wp.name}${wp.kind === 'gun' ? (f.am > 0 ? `  ${f.am}` : wp.returns ? '  away' : '  empty') : ''}` : 'Fists', bw), tx, y + 51 * k);
+        g.fillText(clip(g, out ? 'Out' : wp ? `${wp.name}${wp.kind === 'gun' ? (f.am > 0 ? `  ${f.am}` : wp.returns ? '  away' : '  empty') : ''}` : 'Fists', bw - (f.bp ? 50 * k : 0)), tx, y + 51 * k);
+        // Bat pieces collected toward Tung Tung Tung Sahur
+        for (let i = 0; i < NR.SAHUR.PIECES && f.bp && !out; i++) {
+          g.fillStyle = i < f.bp ? '#ffd84a' : T.line;
+          g.fillRect(x + w - (16 + i * 15) * k, y + 42 * k, 11 * k, 9 * k);
+        }
         g.globalAlpha = 1;
         x += w + gap;
       }

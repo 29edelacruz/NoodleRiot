@@ -86,6 +86,13 @@
         }
         case 'splash': this.burst(14, NR.clamp(e.x, 10, NR.C.W - 10), Math.min(e.y, NR.C.H + 10), { v: 18, size: 9, life: 40, a: -Math.PI / 2, cone: 0.5, color: '#fff6e4' }); break;
         case 'thud': play('thud', e.x); this.bump(Math.min(12, e.v * 0.5)); this.burst(8, e.x, e.y, { v: 5, size: 8, life: 22, g: 0, color: '#fff6e4' }); break;
+        case 'piece': play('knock', e.x); this.rings.push({ x: e.x, y: e.y, r: 34, age: 0, life: 14 }); this.texts.push({ x: e.x, y: e.y - 40, vy: -1.1, s: `Bat piece ${e.n}/${NR.SAHUR.PIECES}`, age: 0, life: 60, size: 20, color: '#ffd84a' }); break;
+        case 'sahur':
+          play('tung', e.x); this.bump(10); this.rings.push({ x: e.x, y: e.y, r: 110, age: 0, life: 24 });
+          this.burst(18, e.x, e.y, { v: 9, size: 10, life: 40, shape: 'box', color: '#d39a5c', outline: true });
+          this.texts.push({ x: e.x, y: e.y - 80, vy: -0.6, s: 'TUNG TUNG TUNG SAHUR!', age: 0, life: 110, size: 30, color: '#ffd84a' });
+          break;
+        case 'unsahur': play('knock', e.x); this.burst(12, e.x, e.y, { v: 6, size: 8, life: 30, shape: 'box', color: '#d39a5c', outline: true }); break;
         case 'pickup': play('pickup', e.x); this.texts.push({ x: e.x, y: e.y - 40, vy: -1.1, s: NR.WEAPONS[e.k].name, age: 0, life: 55, size: 20, color: '#fff' }); break;
         case 'throw': play('throw', e.x); break;
         case 'parry': play('parry', e.x); this.bump(5); this.burst(10, e.x, e.y, { v: 10, size: 5, life: 16, g: 0, color: '#fff' }); break;

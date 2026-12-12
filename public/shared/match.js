@@ -75,14 +75,24 @@
       if (f) f.ch = this.cheats[id];
     }
 
-    /** The owner's buttons: give a weapon, heal, knock someone out, skip the round. */
+    /** The owner's buttons, in the round being played. `target` is a fighter id. */
     ownerAction(op, target, weapon) {
       if (this.done) return;
-      const f = this.sim.fighter(target);
-      if (op === 'give') this.sim.give(f, weapon);
-      else if (op === 'heal') this.sim.heal(f);
-      else if (op === 'smite') this.sim.smite(f);
-      else if (op === 'skip') this.sim.skipRound();
+      const sim = this.sim, f = sim.fighter(target);
+      switch (op) {
+        case 'give': sim.give(f, weapon); break;
+        case 'heal': sim.heal(f); break;
+        case 'healall': for (const o of sim.fighters) sim.heal(o); break;
+        case 'smite': sim.smite(f); break;
+        case 'launch': sim.launch(f); break;
+        case 'freeze': sim.freeze(f); break;
+        case 'rain': sim.rain(); break;
+        case 'win': sim.winRound(f); break;
+        case 'sahur': if (f && !f.sahur) sim.becomeSahur(f, NR.SAHUR.FOREVER); break; // until the round ends
+        case 'unsahur': sim.endSahur(f); break;
+        case 'piece': sim.givePiece(f); break;
+        case 'skip': sim.skipRound(); break;
+      }
     }
 
     addBot(r) { this.bots[r.id] = new NR.Bot(r.id, r.bot, Math.floor(this.rand() * 1e9)); }

@@ -295,5 +295,6 @@ body.playing.touchpause:not(.inmenu) #touch-pause { display: flex; }
 .admin-row small { display: block; color: var(--dim); font-size: 15px; overflow-wrap: anywhere; }
 .admin-row .row { gap: 6px; }
 .tag-you { font: 700 12px var(--body); letter-spacing: .08em; text-transform: uppercase; background: var(--yellow); color: var(--on); padding: 1px 6px; border-radius: 2px; margin-left: 8px; vertical-align: 3px; }
+.tag-you.tag-warn { background: var(--red); color: #fff; }
 select { background: var(--ink-2); border: 2px solid var(--line); border-radius: 3px; padding: 4px 6px; font: 700 15px var(--body); cursor: pointer; }
 p.note { color: var(--paper); }
