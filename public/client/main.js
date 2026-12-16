@@ -184,15 +184,70 @@
     } catch (e) { return null; }
   };
 
+  // ---- Formbar account, coins and the shop (accounts.js on the server)
+
+  app.account = null;  // { id, name, coins, earned, items } when logged in with Formbar
+  app.offer = null;    // what digipogs buy here: { ready, rate, packs, why }
+  app.earned = 0;      // coins from the match just finished
+
+  /** Ask the server that served this page who we are logged in as. */
+  app.loadAccount = async () => {
+    if (!/^https?:$/.test(location.protocol)) return;
+    try {
+      const r = await fetch('/api/me', { cache: 'no-store' });
+      if (!r.ok) return;
+      const d = await r.json();
+      app.account = d.account; app.offer = d.offer;
+    } catch (e) { return; }
+    if (ui.current === 'main' || ui.current === 'shop') ui.refresh();
+  };
+
+  async function post(path, body) {
+    try {
+      const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const d = await r.json();
+      if (d.account) app.account = d.account;
+      return d;
+    } catch (e) { return { ok: false, msg: 'Could not reach the server.' }; }
+  }
+
+  /** Pay `digipogs` with the player's own digipog PIN, for coins. */
+  app.buyCoins = (digipogs, pin) => post('/api/buy-coins', { digipogs, pin });
+  app.buyItem = (item) => post('/api/shop/buy', { item });
+
+  // ---- coming back to a lobby
+
+  // Someone who leaves a lobby keeps their place there for 30 seconds (server.js). If this
+  // page is reloaded or closed and opened again in time, or the connection drops, it goes back.
+  const REJOIN = 'nr-rejoin';
+  const forget = () => { try { localStorage.removeItem(REJOIN); } catch (e) { /* private mode */ } };
+  addEventListener('pagehide', () => {
+    if (!app.inLobby || !app.address) return;
+    try { localStorage.setItem(REJOIN, JSON.stringify({ addr: app.address, until: Date.now() + 28000 })); } catch (e) { /* private mode */ }
+  });
+  addEventListener('pageshow', forget); // back on this page (also from the back/forward cache)
+
+  app.stopRejoin = () => {
+    clearTimeout(app.retry); app.retry = null;
+    if (app.conn) { const c = app.conn; app.conn = null; c.close(); }
+    ui.show('join');
+  };
+
   /** Everything the lobby screen shows apart from pings, for spotting real changes. */
   const lobbyKey = (d) => JSON.stringify(d, (k, v) => (k === 'rtt' ? undefined : v));
 
-  /** Connect to a server. `create`, if given, is the lobby to open there straight away. */
-  app.connect = (address, name, create) => {
+  /**
+   * Connect to a server. `create`, if given, is the lobby to open there straight away.
+   * `again`: { until } when trying to get back into the lobby this player left.
+   */
+  app.connect = (address, name, create, again = null) => {
     const url = NR.serverUrl(address, 3000);
     if (!url) { ui.show('join', { error: 'That address does not look right.' }); return; }
     NR.settings.name = (name || '').trim(); NR.saveSettings();
+    clearTimeout(app.retry); app.retry = null;
     if (app.conn) app.conn.close();
+    app.address = address; app.held = null;
+    let late = !!again; // say so if the place was not kept
     app.lobby = null; app.inLobby = false; app.rooms = []; app.creating = !!create;
     app.shareText = ''; app.admin = false; app.adminData = null; app.serverHash = null;
     const conn = app.conn = new NR.Connection(url, NR.settings.name || 'Player', {
@@ -200,6 +255,8 @@
         app.owner = d.owner;
         app.admin = !!d.admin;
         app.serverHash = typeof d.ownerHash === 'string' ? d.ownerHash : null;
+        app.held = d.held; // a lobby with this player's place still kept in it
+        if (d.account) app.account = d.account;
         if (app.admin) app.adminSend({ op: 'cheats', bits: app.cheats });
         if (create) conn.send(create);
         app.serverInfo().then((info) => {
@@ -212,12 +269,21 @@
         const same = JSON.stringify(app.rooms) === JSON.stringify(d.list);
         app.rooms = d.list;
         if (app.inLobby || app.creating) return;
-        if (ui.current === 'join' || ui.current === 'host') ui.show('rooms');
+        if (late) { late = false; ui.toast('Too late to get back in: a bot took your place.', 5000); }
+        if (ui.current === 'join' || ui.current === 'host' || ui.current === 'rejoin') ui.show('rooms');
         else if (ui.current === 'rooms' && !same) ui.refresh();
       },
       // Between leaving one lobby and entering another, messages about the old one may
       // still arrive; everything about a lobby is ignored until 'entered'.
-      entered: () => { app.inLobby = true; app.creating = false; app.lobby = null; },
+      entered: (d) => {
+        app.inLobby = true; app.creating = false; app.lobby = null; app.held = null; late = false;
+        if (d.back) ui.toast('You are back in.');
+      },
+      coins: (d) => {
+        if (app.account) app.account.coins = d.coins;
+        if (d.why === 'match' && d.gained > 0) { app.earned = d.gained; if (ui.current === 'results') ui.refresh(); }
+        if (ui.current === 'shop') ui.refresh();
+      },
       left: (d) => {
         if (d.msg) ui.toast(d.msg, 4000);
         if (app.inLobby || app.creating) app.toRooms();
@@ -241,6 +307,7 @@
           app.game = new NR.OnlineGame({ conn, aimFrom, onRound: () => renderer.reset() });
         }
         app.game.startRound(d);
+        app.earned = 0;
         if (ui.current !== 'pause' && !(ui.args && ui.args.inGame)) { ui.hide(); setPlaying(true); }
       },
       snap: (d) => { if (app.game && app.mode === 'online') app.game.onSnap(d); },
@@ -264,17 +331,26 @@
         if (!d.result) { app.toLobby(); ui.toast('The host ended the match.'); return; }
         setTimeout(() => { if (app.mode === 'online' && app.game === game) { setPlaying(false); ui.show('results', { result: d.result, info: d.info, online: true }); } }, 1400);
       },
-      closed: (msg) => {
+      closed: (msg, why) => {
         if (app.conn !== conn) return;
+        const wasIn = app.inLobby;
         app.conn = null; app.lobby = null; app.inLobby = app.creating = false; app.admin = false; app.adminData = null;
         app.stopGame();
         app.mode = 'menu'; renderer.reset();
-        ui.show('join', { error: msg });
+        // Lost the connection in a lobby: keep trying to get back to the place the server keeps.
+        const until = again ? again.until : wasIn && why === 'lost' ? Date.now() + 28000 : 0;
+        if (why !== 'refused' && until > Date.now() + 1500) {
+          ui.show('rejoin', { until });
+          app.retry = setTimeout(() => app.connect(address, NR.settings.name, null, { until }), again ? 3000 : 500);
+          return;
+        }
+        ui.show('join', { error: again && why !== 'refused' ? 'Could not get back in: the server did not answer in time.' : msg });
       }
-    }, NR.settings.skins[0], { cid: NR.clientId, key: NR.isOwner() ? NR.settings.ownerKey.trim() : undefined });
+    }, NR.settings.skins[0], { cid: NR.clientId, key: NR.isOwner() ? NR.settings.ownerKey.trim() : undefined, rejoin: !!again });
   };
 
   app.toLobby = () => {
+    app.earned = 0;
     app.stopGame();
     app.mode = 'menu';
     renderer.reset();
@@ -283,19 +359,22 @@
 
   /** Back to the list of lobbies, still connected. */
   app.toRooms = () => {
-    app.inLobby = app.creating = false; app.lobby = null;
+    app.inLobby = app.creating = false; app.lobby = null; app.earned = 0;
+    forget();
     app.stopGame();
     app.mode = 'menu';
     renderer.reset();
     ui.show('rooms');
   };
 
+  /** Leave the lobby (the server keeps the place for 30 seconds, in case of a mistake). */
   app.leaveLobby = () => { app.conn.send({ t: 'exit' }); app.toRooms(); };
 
   /** Open a lobby on the server we are connected to. */
   app.createLobby = (create) => { app.creating = true; app.conn.send(create); };
 
   app.leaveOnline = () => {
+    forget();
     if (app.conn) { const c = app.conn; app.conn = null; c.close(); }
     app.admin = false; app.adminData = null;
     app.lobby = null; app.inLobby = app.creating = false;
@@ -415,13 +494,23 @@
   // ------------------------------------------------------------------- start
 
   app.previewStage(app.localSetup.stage);
+  // The page was left in a lobby moments ago (reloaded, or closed and opened again): go back.
+  let comeback = null;
+  try { comeback = JSON.parse(localStorage.getItem(REJOIN) || 'null'); } catch (e) { /* none */ }
+  forget();
+  const rejoining = !!(comeback && typeof comeback.addr === 'string' && comeback.until > Date.now() + 1500);
   app.serverInfo().then((info) => {
     app.servedBy = info;
+    if (info) app.loadAccount().then(() => {
+      if (location.hash === '#shop' && !rejoining) { history.replaceState(null, '', location.pathname + location.search); ui.show('shop'); }
+    });
+    if (rejoining) return;
     // Arriving from the host's "open localhost" link, or a friend opening the host's address.
     if (location.hash === '#host' && info && info.host) ui.show('host');
-    else if (info && !info.host && ui.current === 'main') ui.show('join');
+    else if (info && !info.host && ui.current === 'main' && location.hash !== '#shop') ui.show('join');
   });
   ui.show('main');
+  if (rejoining) { ui.show('rejoin', { until: comeback.until }); app.connect(comeback.addr, NR.settings.name, null, { until: comeback.until }); }
   if (document.fonts) document.fonts.ready.then(() => renderer.resize());
   requestAnimationFrame(frame);
 })(globalThis.NR);

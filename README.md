@@ -111,6 +111,26 @@ The host picks the number of slots, stage and rules, adds bots, starts and ends 
 
 Whoever plays on the server PC itself (through `localhost`) can also **Close** any lobby from the list.
 
+**Leaving by mistake.** Whoever leaves a lobby, closes or reloads the page, or loses their connection keeps their place for **30 seconds**. Their fighter waits for them, shown as *Away* on the lobby screen. Coming back in time (reloading the page, the game reconnecting by itself, or **Go back** in the lobby list) gives them the same fighter, mid-match included. After 30 seconds a bot finishes their fight and the slot frees up. Nobody is kept waiting for when the host removed them, the owner disconnected them, or they were banned.
+
+### Formbar login, coins and the shop
+Players can **log in with Formbar** (main menu → **Shop**). Logging in is optional; without it you just do not earn coins.
+
+- **Earning**: an online match played to the end, against at least one other person, pays 5 coins, plus 2 per KO, 3 per round won and 10 for winning, up to 50. Matches where you used the owner's cheats do not pay. The numbers are in `public/shared/shop.js`.
+- **Buying coins with digipogs**: pick an amount, type your digipog PIN, **Buy**. The digipogs go to the game's owner on Formbar (a Formbar *exchange* in the player's name; Formbar may take its tax) and the coins arrive straight away. Completed payments cannot be refunded.
+- **The shop** is empty for now. To sell something, add a row to `NR.SHOP` in `public/shared/shop.js`; the server takes the coins and remembers who bought what.
+
+Setting it up, in `formbar.json` next to `server.js` (restart the server after changing it):
+
+| Setting | What it is |
+|---|---|
+| `ownerId` | **Your** Formbar user id: the account digipogs are paid to. Until it is set, buying is switched off (logging in and earning still work). |
+| `coinsPerDigipog` | Coins for each digipog (10). |
+| `packs` | The digipog amounts on offer (10, 25, 50, 100). |
+| `clientUrl`, `apiUrl` | Where Formbar is: `formbeta.yorktechapps.com` for logging in, `formbarapi.yorktechapps.com` for its API. |
+
+How it works: **Log in** sends the browser to Formbar, which sends it back to this server's `/login` with a token. The server asks Formbar whose token it is, and gives the browser its own login cookie (only a hash of it is stored). Coins and logins are kept in `accounts.json` next to `server.js` (not in git). Formbar's token is only kept in memory, so after a restart players log in again before they can buy. The digipog PIN is passed to Formbar once and never stored; still, over plain `http` it crosses the network as typed, so players should only buy on a server they trust.
+
 ### The owner: admin panel, cheats, bans
 The game has one owner, who holds a secret **owner key**. Make it once with `node admin-setup.js`: the key goes in `owner-key.txt` (ignored by git; keep it secret), and only a hash of it goes in `public/shared/owner.js`, which is committed. Every copy of the game and every server running it then recognises the owner, and nobody else. `node admin-setup.js --new` replaces a key that got out.
 
@@ -154,6 +174,9 @@ Restart the server, and have everyone refresh the page. Players on a different v
 server.js            the server: static files + WebSocket lobbies + authoritative matches
 load-shared.js       loads the shared game code into Node
 moderation.js        spotting inappropriate names
+accounts.js          Formbar logins, coins and the shop, on the server
+formbar.js           talking to Formbar: whose login a token is, and paying in digipogs
+formbar.json         Formbar settings: who digipogs are paid to, coins per digipog
 admin-setup.js       makes the owner's key
 public/
   index.html         open this to play locally
@@ -167,6 +190,7 @@ public/
     ai.js            bots: platform pathfinding, hazard avoidance, combat
     match.js         rounds/lives, scores, stage rotation
     codec.js         snapshot packing and interpolation
+    shop.js          what the shop sells, and coins earned per match
   client/            browser only
     themes.js        menu, HUD and arena colours
     pads.js          controllers: buttons, rebinding, dead zones, rumble
@@ -187,7 +211,7 @@ test/                headless tests: npm test
 
 **Physics.** Each fighter is one Matter.js capsule, held upright while in control and released to tumble when hit hard. The arms, legs, head and headgear are a verlet rig simulated on each screen (`rig.js`), springy while in control and fully limp when knocked down. They are cosmetic, so the network only carries the capsule, and every hit is decided by shapes the server knows about. Jump-through platforms and projectiles are handled outside Matter, since it has neither one-way platforms nor swept bullets.
 
-**Tests.** `npm test` runs headless checks: movement, jump-through platforms, every weapon, the second jump and perfect jump, going limp, steel ball flight, return and dropping, stage hazards, skin checking, ragdoll and recovery, lives and rounds, four-bot matches to completion on every stage in both modes, eight fighters on every stage, and end-to-end online play over real WebSockets: a match with simulated lag that measures prediction error against the server, skins shared between players, steel balls, several lobbies with different hosts at once, handing over a lobby, and an eight-person match. The owner's key, cheats and tricks, running other people's lobbies, kicking, disconnecting, banning, unbanning, locking the server and the name filter are tested too.
+**Tests.** `npm test` runs headless checks: movement, jump-through platforms, every weapon, the second jump and perfect jump, going limp, steel ball flight, return and dropping, stage hazards, skin checking, ragdoll and recovery, lives and rounds, four-bot matches to completion on every stage in both modes, eight fighters on every stage, and end-to-end online play over real WebSockets: a match with simulated lag that measures prediction error against the server, skins shared between players, steel balls, several lobbies with different hosts at once, handing over a lobby, and an eight-person match. The owner's key, cheats and tricks, running other people's lobbies, kicking, disconnecting, banning, unbanning, locking the server and the name filter are tested too, and so are logging in with Formbar, buying coins with digipogs (against a stand-in for Formbar's API), coins earned in matches, and keeping a player's place for 30 seconds: getting back into a match, a bot taking over after the wait, and coming back after leaving a lobby.
 
 ## Credits and licences
 - Code and drawings: original, written for this project.

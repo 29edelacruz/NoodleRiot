@@ -46,7 +46,7 @@
 
     decide(sim, f) {
       const p = f.body.position;
-      const foes = sim.fighters.filter((o) => o !== f && o.st < ST.DEAD);
+      const foes = sim.foes(f); // not teammates
       const cost = (o) => Math.hypot(o.body.position.x - p.x, (o.body.position.y - p.y) * 1.6);
       foes.sort((a, b) => cost(a) - cost(b));
       this.target = foes[0] || null;
@@ -196,7 +196,7 @@
     threatened(sim, f) {
       const p = f.body.position;
       for (const o of sim.fighters) {
-        if (o === f || o.st !== ST.ACTIVE || !o.atk) continue;
+        if (o === f || o.st !== ST.ACTIVE || !o.atk || sim.sameSide(f, o)) continue;
         const w = NR.WEAPONS[o.atk], q = o.body.position;
         if (o.atkT < w.wind + 2 && Math.hypot(q.x - p.x, q.y - p.y) < w.reach + 30) return true;
       }

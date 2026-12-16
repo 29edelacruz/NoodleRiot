@@ -30,7 +30,7 @@
   /** What a steel ball is doing. */
   const BALL = NR.BALL = { FLY: 0, DRILL: 1, RETURN: 2 };
   // Three bat pieces make Tung Tung Tung Sahur: for TIME ticks, a huge bat and TOUGH times the damage and knockback.
-  const SAHUR = NR.SAHUR = { PIECES: 3, TIME: 15 * C.TICK, TOUGH: 0.5, FOREVER: 1e9 };
+  const SAHUR = NR.SAHUR = { PIECES: 3, TIME: 12 * C.TICK, TOUGH: 0.6, FOREVER: 1e9 };
 
   const PROPS = {
     crate: { size: 44, hp: 45, density: 0.0011 },
@@ -50,7 +50,12 @@
     constructor({ stage, roster, rules, seed = 1, authoritative = true }) {
       this.stageId = stage;
       this.stage = NR.STAGES[stage];
-      this.rules = rules || { mode: 'rounds', target: 3 };
+      this.rules = NR.cleanRules(rules || { mode: 'rounds', target: 3 });
+      this.winTeam = null;   // the team that took the round, in team play
+      this.spawned = [];     // enemies added since Match last asked (wave survival)
+      this.enemyN = 0;
+      this.cleared = false;  // wave survival: every wave beaten
+      this.wave = { n: 0, cleared: 0, live: false, toSpawn: 0, spawnT: 0, next: C.COUNTDOWN + 30, boss: 0 };
       this.auth = authoritative;
       this.rand = NR.rng(seed);
       this.tick = 0;
@@ -89,13 +94,14 @@
       this.shots = [];
       this.nextDrop = 60;
       this.nextPiece = C.TICK * (5 + this.rand() * 5); // first bat piece
+      this.nextPower = C.TICK * 4;
       if (this.auth) for (const [kind, x, y] of this.stage.props || []) this.addProp(kind, x, y);
     }
 
     // ------------------------------------------------------------------ setup
 
     makeFighter(r) {
-      const [x, y] = this.stage.spawns[r.slot % this.stage.spawns.length];
+      const [x, y] = r.at || this.stage.spawns[r.slot % this.stage.spawns.length];
       const body = Bodies.rectangle(x, y, C.HULL_W, C.HULL_H, {
         chamfer: { radius: HALF_W - 1 }, density: 0.0022, friction: 0, frictionStatic: 0,
         frictionAir: 0, restitution: 0.05,
@@ -103,7 +109,9 @@
       });
       const f = {
         id: r.id, slot: r.slot, body, inertia: body.inertia,
-        st: ST.ACTIVE, hp: 100, lives: this.rules.mode === 'lives' ? this.rules.target : 1,
+        st: ST.ACTIVE, hp: 100, lives: this.rules.mode === 'lives' ? this.rules.target : this.rules.mode === 'waves' && !r.enemy ? NR.WAVE_LIVES : 1,
+        team: r.team === undefined || r.team === null ? null : r.team, enemy: !!r.enemy, fallen: 0,
+        pw: { speed: 0, jump: 0, power: 0, shield: 0 }, pwm: 0, // power-ups: ticks left, and NR.POWERUPS bits
         aim: x < C.W / 2 ? 0 : Math.PI, fc: x < C.W / 2 ? 1 : -1,
         weapon: null, ammo: 0, fuse: 0,
         // movement state
@@ -124,6 +132,15 @@
     }
 
     fighter(id) { return this.fighters.find((f) => f.id === id); }
+
+    /** On the same side: teammates cannot hurt each other. */
+    sameSide(a, b) { return !!a && !!b && a !== b && a.team !== null && a.team === b.team; }
+
+    /** Everyone a fighter may fight. */
+    foes(f) { return this.fighters.filter((o) => o !== f && o.st < ST.DEAD && !this.sameSide(f, o)); }
+
+    /** Enemies added since the last call (Match gives each a bot). */
+    takeSpawned() { const s = this.spawned; this.spawned = []; return s; }
 
     emit(t, data) { this.events.push(Object.assign({ t }, data)); }
     drainEvents() { const e = this.events; this.events = []; return e; }
@@ -164,6 +181,7 @@
         this.stepProps();
         this.stepDrops();
         this.stepPieces();
+        this.stepPowers();
         this.stepOutcome();
       }
 
@@ -287,7 +305,7 @@
       if (f.stun > 0) f.stun--;
 
       // Horizontal: ease toward the target speed, relative to what we stand on.
-      let top = C.RUN * ((held && held.slow) || 1) * (f.ch & NR.CHEAT.FAST ? 1.75 : 1);
+      let top = C.RUN * ((held && held.slow) || 1) * (f.ch & NR.CHEAT.FAST ? 1.75 : 1) * (f.pwm & 1 ? 1.35 : 1);
       if (f.atk && f.ground) top *= 0.72;
       const wind = this.wind();
       const base = f.ground ? f.gvx + wind * 1.4 : wind * 4.5;
@@ -304,7 +322,7 @@
       if (f.wallT > 0) f.wallT--;
       if (f.jbuf > 0) f.jbuf--;
       if (pressed & BTN.U) f.jbuf = 7;
-      const moon = f.ch & NR.CHEAT.JUMP ? 1.45 : 1;
+      const moon = (f.ch & NR.CHEAT.JUMP ? 1.45 : 1) * (f.pwm & 2 ? 1.25 : 1);
       if (f.jbuf && f.coyote && f.stun === 0) {
         vy = -C.JUMP * moon + Math.min(0, f.gvy);
         f.jbuf = f.coyote = f.ground = 0; f.canCut = true;
@@ -317,7 +335,7 @@
         // Second jump. For a moment after it, being hit does not knock you over (see damage).
         vy = Math.min(vy, -C.JUMP2 * moon);
         f.jbuf = f.air = 0; f.canCut = true;
-        if (moon > 1) f.air = 1; // moon jump: as many as you like
+        if (f.ch & NR.CHEAT.JUMP) f.air = 1; // moon jump: as many as you like
         f.brace = C.SAVE + Math.min(6, f.rewind); f.saved = false; // you saw the attack that much later
         this.emit('jump', { id: f.id, x: b.position.x, y: b.position.y + HALF_H, n: 2 });
       }
@@ -529,6 +547,9 @@
     damage(f, dmg, kx, ky, by, kind, at) {
       if (f.st === ST.GONE || f.inv > 0 || f.ch & NR.CHEAT.GOD) return;
       const hitter = by !== null && by !== undefined && by !== f.id ? this.fighter(by) : null;
+      if (this.sameSide(hitter, f)) return; // no friendly fire
+      if (hitter && hitter.pw.power > 0) { dmg *= 1.4; kx *= 1.3; ky *= 1.3; }
+      if (f.pw.shield > 0) { dmg *= 0.5; kx *= 0.6; ky *= 0.6; }
       if (hitter && hitter.ch & NR.CHEAT.POWER && dmg > 0) dmg = Math.max(dmg, f.hp + 1); // one-hit KO
       if (hitter && hitter.ch & NR.CHEAT.MEGA) { kx *= 2.2; ky = ky * 2.2 - 3; }
       if (f.sahur > 0) { dmg *= SAHUR.TOUGH; kx *= SAHUR.TOUGH; ky *= SAHUR.TOUGH; }
@@ -578,7 +599,7 @@
       const credit = this.tick - f.lastHitT < 300 && f.lastHitBy !== null ? f.lastHitBy : null;
       if (credit !== null) { const s = this.fighter(credit); if (s) s.kos++; } else f.falls++;
       if (!this.over) f.lives--;
-      f.respawn = this.rules.mode === 'lives' && f.lives > 0 ? C.RESPAWN : 0;
+      f.respawn = this.rules.mode !== 'rounds' && !f.enemy && f.lives > 0 ? C.RESPAWN : 0;
       this.emit('ko', { id: f.id, by: credit, k: cause, x: f.body.position.x, y: f.body.position.y });
     }
 
@@ -593,7 +614,8 @@
       Body.setAngle(f.body, 0);
       Body.setPosition(f.body, { x: best[0], y: best[1] - 60 });
       Body.setVelocity(f.body, { x: 0, y: 0 });
-      Object.assign(f, { hp: 100, inv: 120, weapon: null, ammo: 0, fuse: 0, lastHitBy: null, hist: [], atk: null, cd: 0, air: 1, brace: 0, sahur: 0, bp: 0 });
+      Object.assign(f, { hp: 100, inv: 120, weapon: null, ammo: 0, fuse: 0, lastHitBy: null, hist: [], atk: null, cd: 0, air: 1, brace: 0, sahur: 0, bp: 0, pwm: 0 });
+      f.pw = { speed: 0, jump: 0, power: 0, shield: 0 };
       this.emit('spawn', { id: f.id, x: best[0], y: best[1] - 60 });
     }
 
@@ -637,7 +659,7 @@
           const x1 = s.x + Math.cos(a) * reach, y1 = s.y + Math.sin(a) * reach;
 
           for (const o of this.fighters) {
-            if (o === f || o.st === ST.GONE || f.hits.includes(o.id)) continue;
+            if (o === f || o.st === ST.GONE || f.hits.includes(o.id) || this.sameSide(f, o)) continue;
             let hit = this.hullHit(o, s.x, s.y, x1, y1, 0);
             if (hit.d > w.rad && f.rewind) hit = this.hullHit(o, s.x, s.y, x1, y1, f.rewind);
             if (hit.d > w.rad) continue;
@@ -767,6 +789,7 @@
         for (const f of this.fighters) {
           if (f.st === ST.GONE || f.inv > 0 || (s.k === 'ball' && f.st === ST.DEAD)) continue;
           if (f.id === s.by && (s.age < 10 || s.k !== 'disc')) continue;
+          if (this.sameSide(this.fighter(s.by), f)) continue; // shots pass through teammates
           if (d.pierce && s.hits.includes(f.id)) continue;
           const h = this.hullHit(f, s.x, s.y, x1, y1, 0);
           if (h.d <= d.r && h.s < t) { t = h.s; what = 'fighter'; ref = f; }
@@ -859,17 +882,18 @@
       if (s) { s.loose = true; if (s.mode === BALL.FLY) s.mode = BALL.RETURN; }
     }
 
-    /** Pick up a lost steel ball while carrying the other. */
+    /** Pick up steel balls while carrying some: as many as fit. */
     regainBall(f) {
       const it = this.ballNear(f);
       if (!it) return false;
-      f.ammo++;
-      if (--it.ammo <= 0) this.removeItem(it);
+      const n = Math.min(it.ammo, NR.carryMax(NR.WEAPONS.steel) - f.ammo - this.ballsOut(f));
+      f.ammo += n;
+      if ((it.ammo -= n) <= 0) this.removeItem(it);
       this.emit('catch', { id: f.id, x: it.body.position.x, y: it.body.position.y });
       return true;
     }
     ballNear(f) {
-      if (f.ammo + this.ballsOut(f) >= NR.WEAPONS.steel.ammo) return null;
+      if (f.ammo + this.ballsOut(f) >= NR.carryMax(NR.WEAPONS.steel)) return null;
       return this.items.find((i) => i.k === 'steel' && i.ammo > 0 && !(i.flying && i.by === f.id)
         && Math.hypot(i.body.position.x - f.body.position.x, (i.body.position.y - f.body.position.y) * 0.8) < 62) || null;
     }
@@ -901,7 +925,7 @@
 
       // Coming back: home in on the thrower, straight through the scenery.
       const f = this.fighter(s.by), held = f && f.st < ST.DEAD && NR.WEAPONS[f.weapon];
-      if (s.loose || !held || !held.returns || f.ammo >= held.ammo) { // nobody to return to: drop to the floor
+      if (s.loose || !held || !held.returns || f.ammo >= NR.carryMax(held)) { // nobody to return to: drop to the floor
         const inside = this.solids.some((b) => s.x > b.x - 8 && s.x < b.x + b.w + 8 && s.y > b.y - 8 && s.y < b.y + b.h + 8);
         const it = this.addItem('steel', inside ? s.fx : s.x, inside ? s.fy : s.y, 1);
         Body.setVelocity(it.body, { x: NR.clamp(s.vx, -5, 5), y: NR.clamp(s.vy, -5, 3) });
@@ -914,7 +938,7 @@
       s.vx = NR.lerp(s.vx, (dx / dist) * v, 0.2); s.vy = NR.lerp(s.vy, (dy / dist) * v, 0.2);
       const x1 = s.x + s.vx, y1 = s.y + s.vy;
       for (const o of this.fighters) {
-        if (o === f || o.st >= ST.DEAD || o.inv > 0 || s.hits.includes(o.id) || this.hullHit(o, s.x, s.y, x1, y1, 0).d > d.r) continue;
+        if (o === f || o.st >= ST.DEAD || o.inv > 0 || s.hits.includes(o.id) || this.sameSide(f, o) || this.hullHit(o, s.x, s.y, x1, y1, 0).d > d.r) continue;
         s.hits.push(o.id);
         this.damage(o, d.back.dmg, Math.sign(s.vx) * d.back.kb, -d.back.kb * 0.4, s.by, 'ball', { x: s.x, y: s.y });
       }
@@ -942,7 +966,7 @@
       let best = null, bd = range;
       for (const it of this.items) {
         const d = Math.hypot(it.body.position.x - f.body.position.x, (it.body.position.y - f.body.position.y) * 0.8);
-        if (d < bd && it.k !== 'piece' && !(it.flying && it.by === f.id)) { bd = d; best = it; }
+        if (d < bd && it.k !== 'piece' && it.k !== 'power' && !(it.flying && it.by === f.id)) { bd = d; best = it; }
       }
       return best;
     }
@@ -1001,7 +1025,7 @@
           if (sp < 6) it.flying = 0;
           for (const f of this.fighters) {
             if (!it.flying) break;
-            if (f.st >= ST.DEAD || f.inv > 0 || (f.id === it.by && it.flying < 25)) continue;
+            if (f.st >= ST.DEAD || f.inv > 0 || (f.id === it.by && it.flying < 25) || this.sameSide(this.fighter(it.by), f)) continue;
             const hit = this.hullHit(f, b.position.x - b.velocity.x, b.position.y - b.velocity.y, b.position.x, b.position.y, 0);
             if (hit.d > 13) continue;
             const kb = 7.5;
@@ -1022,18 +1046,25 @@
 
     /** Parachute in fresh weapons. */
     stepDrops() {
-      const crowd = Math.max(4, this.fighters.length); // more fighters, more weapons
-      if (this.over || --this.nextDrop > 0 || this.items.length >= crowd + 3) return;
-      this.nextDrop = (150 + this.rand() * 130) * 4 / crowd;
+      const rate = NR.DROP_RATES[this.rules.drops].k;
+      const crowd = Math.max(4, Math.min(8, this.fighters.length)); // more fighters, more weapons
+      if (!rate || this.over || --this.nextDrop > 0 || this.items.length >= crowd + 3) return;
+      this.nextDrop = ((150 + this.rand() * 130) * 4) / crowd / rate;
       this.dropWeapon();
     }
 
-    /** Parachute one weapon (a random one, by its odds, unless given) onto the stage. */
+    /** A weapon to drop, by the chances in the rules; `any`: even if every chance is 0. */
+    pickWeapon(any) {
+      const odds = this.rules.odds, ids = NR.SPAWNABLE.filter((id) => odds[id] > 0);
+      if (!ids.length) return any ? NR.SPAWNABLE[Math.floor(this.rand() * NR.SPAWNABLE.length)] : null;
+      let pick = this.rand() * ids.reduce((n, id) => n + odds[id], 0);
+      return ids.find((id) => (pick -= odds[id]) <= 0) || ids[ids.length - 1];
+    }
+
+    /** Parachute one weapon (a random one, by the rules' chances, unless given) onto the stage. */
     dropWeapon(k) {
-      if (!k) {
-        let pick = this.rand() * NR.SPAWNABLE.reduce((n, id) => n + NR.WEAPONS[id].odds, 0);
-        k = NR.SPAWNABLE.find((id) => (pick -= NR.WEAPONS[id].odds) <= 0) || 'bat';
-      }
+      if (!k) k = this.pickWeapon();
+      if (!k) return null;
       const spots = [...this.solids, ...this.planks.filter((p) => !p.gone)];
       const s = spots[Math.floor(this.rand() * spots.length)];
       const it = this.addItem(k, s.x + s.w * (0.2 + this.rand() * 0.6), -60);
@@ -1054,7 +1085,7 @@
       }
       if (this.over || this.locked || --this.nextPiece > 0) return;
       this.nextPiece = C.TICK * (9 + this.rand() * 8);
-      if (pieces.length < 2) this.dropWeapon('piece');
+      if (pieces.length < 2 && this.rules.pieces) this.dropWeapon('piece');
     }
 
     collectPiece(f, at) {
@@ -1088,6 +1119,95 @@
       if (f.weapon === 'sahurbat') { f.weapon = null; f.ammo = 0; }
       if (f.atk === 'sahurbat') f.atk = null;
       this.emit('unsahur', { id: f.id, x: f.body.position.x, y: f.body.position.y });
+    }
+
+    // ---------------------------------------------------------------- power-ups
+
+    /** Power-ups run down; one is used by touching it; new ones drop in (rules.powerups). */
+    stepPowers() {
+      for (const f of this.fighters) {
+        let m = 0;
+        for (const p of NR.POWERUPS) if (p.bit && f.pw[p.k] > 0) { f.pw[p.k]--; m |= p.bit; }
+        f.pwm = m;
+      }
+      const lying = this.items.filter((i) => i.k === 'power');
+      for (const it of lying) {
+        const p = it.body.position;
+        const f = this.fighters.find((o) => o.st === ST.ACTIVE && Math.hypot(p.x - o.body.position.x, (p.y - o.body.position.y) * 0.8) < 44);
+        if (!f) continue;
+        this.removeItem(it);
+        const pu = NR.POWERUPS[it.ammo - 1] || NR.POWERUPS[0];
+        if (pu.k === 'heal') f.hp = Math.min(100, f.hp + 40);
+        else { f.pw[pu.k] = NR.POWER_TIME; f.pwm |= pu.bit; }
+        this.emit('power', { id: f.id, k: pu.k, x: p.x, y: p.y });
+      }
+      if (!this.rules.powerups || this.over || this.locked || --this.nextPower > 0) return;
+      this.nextPower = C.TICK * (5 + this.rand() * 5);
+      if (lying.length >= 3) return;
+      const it = this.dropWeapon('power');
+      if (it) it.ammo = 1 + Math.floor(this.rand() * NR.POWERUPS.length);
+    }
+
+    // ------------------------------------------------------------ wave survival
+
+    /** Waves of enemy bots: each one bigger, a break between, a boss every fifth. */
+    stepWaves() {
+      const W = this.wave;
+      for (const f of this.fighters.filter((o) => o.enemy && o.st >= ST.DEAD)) if (++f.fallen > 120 || f.st === ST.GONE) this.removeFighter(f);
+      const players = this.fighters.filter((f) => !f.enemy), enemies = this.fighters.filter((f) => f.enemy && f.st < ST.DEAD);
+      if (!players.some((f) => f.st < ST.DEAD || f.lives > 0)) { this.endWaves(false); return; }
+      if (!W.live) {
+        if (this.tick < W.next) return;
+        W.n++; W.live = true; W.spawnT = 0;
+        W.toSpawn = Math.min(30, 1 + W.n + Math.floor(players.length / 2) + Math.floor(W.n / 3));
+        this.emit('wave', { n: W.n });
+        return;
+      }
+      if (W.toSpawn > 0) {
+        if (enemies.length < Math.min(8, 2 + W.n) && --W.spawnT <= 0) { this.spawnEnemy(); W.toSpawn--; W.spawnT = 45; }
+        return;
+      }
+      if (enemies.length) return;
+      W.live = false; W.cleared = W.n;
+      this.emit('wavedone', { n: W.n });
+      for (const f of players) if (f.st < ST.DEAD) f.hp = Math.min(100, f.hp + 25);
+      if (this.rules.target && W.n >= this.rules.target) { this.endWaves(true); return; }
+      W.next = this.tick + 4 * C.TICK;
+    }
+
+    /** The waves are over: `won` if every one was beaten. The player with most KOs is named. */
+    endWaves(won) {
+      this.over = true; this.overTick = this.tick; this.cleared = won;
+      const players = this.fighters.filter((f) => !f.enemy).sort((a, b) => b.kos - a.kos || b.dealt - a.dealt);
+      const best = won ? players.find((f) => f.st < ST.DEAD || f.lives > 0) || players[0] : players[0];
+      this.winner = best ? best.id : null;
+      this.winTeam = this.rules.teams ? 0 : null;
+      this.emit('roundover', { id: this.winner, waves: this.wave.cleared, won });
+    }
+
+    /** One enemy, dropped in where the players are not. Stronger and better armed in later waves. */
+    spawnEnemy() {
+      const n = this.wave.n;
+      let at = this.stage.spawns[0], far = -1;
+      for (const s of this.stage.spawns) {
+        let near = 1e9;
+        for (const o of this.fighters) if (!o.enemy && o.st < ST.DEAD) near = Math.min(near, Math.hypot(o.body.position.x - s[0], o.body.position.y - s[1]));
+        near += this.rand() * 200; // not always the same spot
+        if (near > far) { far = near; at = s; }
+      }
+      const r = { id: 'e' + ++this.enemyN, slot: 0, enemy: true, team: NR.ENEMY_TEAM, bot: n <= 2 ? 'easy' : n <= 6 ? 'normal' : 'hard', at: [at[0], at[1] - 40] };
+      const f = this.makeFighter(r);
+      this.fighters.push(f);
+      f.hp = Math.min(100, 40 + n * 12); f.inv = 40;
+      if (n % 5 === 0 && this.wave.boss < n) { this.wave.boss = n; this.becomeSahur(f, SAHUR.FOREVER); }
+      else if (n >= 3 && this.rand() < Math.min(0.7, n * 0.08)) this.give(f, this.pickWeapon(true));
+      this.spawned.push(r);
+      this.emit('spawn', { id: f.id, x: r.at[0], y: r.at[1] });
+    }
+
+    removeFighter(f) {
+      Composite.remove(this.world, f.body);
+      this.fighters = this.fighters.filter((o) => o !== f);
     }
 
     // ------------------------------------------------------- crates and barrels
@@ -1138,23 +1258,28 @@
         if (f.st === ST.GONE) { Body.setPosition(f.body, { x: p.x, y: C.KILL_Y + 300 }); Body.setVelocity(f.body, { x: 0, y: 0 }); }
         if (f.respawn > 0 && --f.respawn === 0 && !this.over) this.respawnFighter(f);
       }
-      if (this.over || this.fighters.length < 2) return;
+      if (this.over) return;
+      if (this.rules.mode === 'waves') { this.stepWaves(); return; }
+      if (this.fighters.length < 2) return;
 
       const overtime = this.rules.mode === 'rounds' ? C.OVERTIME : C.OVERTIME * 4;
       if (this.tick === overtime) this.emit('overtime', {});
-      let standing = this.fighters.filter((f) => f.st < ST.DEAD || f.lives > 0);
+      const alive = (f) => f.st < ST.DEAD || f.lives > 0;
+      const sides = (list) => new Set(list.map((f) => (f.team === null ? 'f' + f.id : 't' + f.team))).size; // people or teams
+      let standing = this.fighters.filter(alive);
       if (this.tick > overtime && this.tick % 15 === 0) {
         for (const f of standing) {
-          if (f.st < ST.DEAD && !(f.ch & NR.CHEAT.GOD) && this.fighters.filter((o) => o.st < ST.DEAD || o.lives > 0).length > 1) {
+          if (f.st < ST.DEAD && !(f.ch & NR.CHEAT.GOD) && sides(this.fighters.filter(alive)) > 1) {
             f.hp -= 1; if (f.hp <= 0) this.kill(f, 'overtime');
           }
         }
-        standing = this.fighters.filter((f) => f.st < ST.DEAD || f.lives > 0);
+        standing = this.fighters.filter(alive);
       }
-      if (standing.length <= 1) {
+      if (sides(standing) <= 1) {
         this.over = true; this.overTick = this.tick;
         this.winner = standing.length ? standing[0].id : null;
-        this.emit('roundover', { id: this.winner });
+        this.winTeam = standing.length ? standing[0].team : null;
+        this.emit('roundover', { id: this.winner, team: this.winTeam });
       }
     }
 
@@ -1210,7 +1335,7 @@
     /** Owner only: a shower of weapons. */
     rain() {
       const n = Math.max(0, Math.min(8, 40 - this.items.length));
-      for (let i = 0; i < n; i++) this.dropWeapon();
+      for (let i = 0; i < n; i++) this.dropWeapon(this.pickWeapon(true));
     }
 
     /** Owner only: end the round now, won by this fighter. */
@@ -1242,8 +1367,10 @@
           aim: f.aim, fc: f.fc, w: f.weapon, am: f.ammo === Infinity ? -1 : f.ammo,
           ak: f.atk, at: f.atkT, aa: f.atkAim, g: f.ground, gx: f.gvx, lv: Math.max(0, f.lives),
           inv: f.inv, fu: f.fuse, cb: f.combo, kk: f.kickback, wl: f.wallT > 3 ? f.wallDir : 0, rs: f.respawn,
-          sh: f.sahur > 0 ? 1 : 0, bp: f.bp
+          sh: f.sahur > 0 ? 1 : 0, bp: f.bp, pw: f.pwm
         })),
+        // wave survival: [wave, enemies still to beat in it, ticks until the next one]
+        wv: this.rules.mode === 'waves' ? [this.wave.n, this.wave.live ? this.wave.toSpawn + this.fighters.filter((f) => f.enemy && f.st < ST.DEAD).length : 0, this.wave.live ? 0 : Math.max(0, this.wave.next - this.tick)] : 0,
         i: this.items.map((i) => ({ id: i.id, k: i.k, x: i.body.position.x, y: i.body.position.y, a: i.body.angle, c: i.chute ? 1 : 0, fu: i.fuse, e: i.ammo <= 0 ? 1 : 0, n: i.ammo })),
         p: this.props.map((p) => ({ id: p.id, k: p.kind, x: p.body.position.x, y: p.body.position.y, a: p.body.angle })),
         b: this.shots.map((s) => ({ id: s.id, k: s.k, x: s.x, y: s.y, vx: s.vx, vy: s.vy, m: s.mode })),
@@ -1261,7 +1388,7 @@
       const b = f.body, r = (v) => Math.round(v * 1000) / 1000;
       return [r(b.position.x), r(b.position.y), r(b.velocity.x), r(b.velocity.y), r(b.angle), f.st, f.ground, r(f.gvx), r(f.gvy),
         f.coyote, f.jbuf, f.canCut ? 1 : 0, f.wallT, f.wallDir, f.drop, r(f.stun), f.getup, f.weapon, f.ammo === Infinity ? -1 : f.ammo,
-        f.atk, f.atkT, r(f.atkAim), f.cd, f.abuf, f.combo, f.comboT, f.prev, f.fc, f.plank ? this.planks.indexOf(f.plank) : -1, f.air, f.ch];
+        f.atk, f.atkT, r(f.atkAim), f.cd, f.abuf, f.combo, f.comboT, f.prev, f.fc, f.plank ? this.planks.indexOf(f.plank) : -1, f.air, f.ch, f.pwm];
     }
 
     importOwn(id, s) {
@@ -1273,6 +1400,7 @@
       f.plank = s[28] >= 0 ? this.planks[s[28]] : null;
       f.air = s[29];
       f.ch = NR.cleanCheats(s[30]);
+      f.pwm = (s[31] | 0) & 15; // power-ups that change movement
       Body.setPosition(b, { x: s[0], y: s[1] });
       Body.setAngle(b, s[4]);
       Body.setVelocity(b, { x: s[2], y: s[3] });

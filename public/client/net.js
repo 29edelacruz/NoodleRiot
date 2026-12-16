@@ -32,14 +32,16 @@
      * @param {object} on  handlers: welcome, rooms, entered, left, lobby, round, snap, end, closed,
      *                     and owner, renamed, notice, adm
      * @param {object} [skin]  the skin to wear; without one the server gives the slot's default
-     * @param {object} [who]  { cid: this browser's id, for bans; key: the owner's key, if this is the owner }
+     * @param {object} [who]  { cid: this browser's id, for bans; key: the owner's key, if this is the owner;
+     *                         rejoin: go straight back to the place the server kept for this player }
+     * on.closed(msg, why) is told why: 'lost' (it was connected), 'unreachable' (it never was) or 'refused' (the server said no).
      */
     constructor(url, name, on, skin = null, who = {}) {
       this.on = on; this.id = null; this.ping = 0; this.open = false;
       const ws = this.ws = new WebSocket(url);
-      this.timer = setTimeout(() => { if (!this.open) this.fail('No answer from that address. Check that the server is running and the port is open.'); }, 8000);
-      ws.onopen = () => this.send({ t: 'hello', v: NR.PROTOCOL, name, skin, cid: who.cid, key: who.key });
-      ws.onclose = () => this.fail(this.open ? 'Lost connection to the server.' : 'Could not connect. Check the address and that the server is running.');
+      this.timer = setTimeout(() => { if (!this.open) this.fail('No answer from that address. Check that the server is running and the port is open.', 'unreachable'); }, 8000);
+      ws.onopen = () => this.send({ t: 'hello', v: NR.PROTOCOL, name, skin, cid: who.cid, key: who.key, rejoin: who.rejoin || undefined });
+      ws.onclose = () => (this.open ? this.fail('Lost connection to the server.', 'lost') : this.fail('Could not connect. Check the address and that the server is running.', 'unreachable'));
       ws.onmessage = (ev) => this.receive(JSON.parse(ev.data));
     }
     send(o) { if (this.ws.readyState === 1) this.ws.send(JSON.stringify(o)); }
@@ -50,10 +52,10 @@
         this.pinger = setInterval(() => this.send({ t: 'ping', c: performance.now() }), 1000);
       }
       if (d.t === 'pong') { const ms = performance.now() - d.c; this.ping = this.ping ? this.ping * 0.7 + ms * 0.3 : ms; this.send({ t: 'rtt', ms: Math.round(this.ping) }); return; }
-      if (d.t === 'error') { this.fail(d.msg); return; }
+      if (d.t === 'error') { this.fail(d.msg, 'refused'); return; }
       if (this.on[d.t]) this.on[d.t](d);
     }
-    fail(msg) { if (this.dead) return; this.close(); if (this.on.closed) this.on.closed(msg); }
+    fail(msg, why) { if (this.dead) return; this.close(); if (this.on.closed) this.on.closed(msg, why); }
     close() { this.dead = true; clearTimeout(this.timer); clearInterval(this.pinger); this.ws.onclose = this.ws.onmessage = null; this.ws.close(); }
   }
   NR.Connection = Connection;

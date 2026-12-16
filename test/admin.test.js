@@ -360,6 +360,8 @@ test('the owner runs anyone’s lobby, joins any lobby, and manages the server',
     assert.ok(third.closed);
     const thirdAgain = client(url, { name: 'Third', cid: 'third-browser' });
     assert.ok(await thirdAgain.until('welcome'), 'disconnected is not banned');
+    assert.equal((await thirdAgain.until('welcome')).held, null, 'disconnected by the owner: no place kept');
+    assert.ok(lobby.slots.some((s) => s && s.id === me), 'so the owner moves up into it');
 
     // Lock: nobody new, except the owner.
     owner.send({ t: 'adm', op: 'lock', on: true }); await wait(150);
@@ -401,7 +403,7 @@ test('the owner runs anyone’s lobby, joins any lobby, and manages the server',
 
 // -------------------------------------------------- Tung Tung Tung Sahur
 
-test('three bat pieces make Tung Tung Tung Sahur, for 15 seconds', () => {
+test('three bat pieces make Tung Tung Tung Sahur, for 12 seconds', () => {
   const sim = duel(); run(sim, C.COUNTDOWN);
   const [me, foe] = sim.fighters;
   sim.give(me, 'pistol');
@@ -423,7 +425,7 @@ test('three bat pieces make Tung Tung Tung Sahur, for 15 seconds', () => {
 
   const hp = me.hp;
   sim.damage(me, 20, 4, -2, foe.id, 'bat');
-  assert.equal(me.hp, hp - 10, 'half damage');
+  assert.equal(me.hp, hp - 20 * NR.SAHUR.TOUGH, 'less damage');
   sim.damage(me, 5, 20, -6, foe.id, 'bat');
   assert.equal(me.weapon, 'sahurbat', 'a big hit does not knock the bat away');
 
@@ -462,7 +464,7 @@ test('the owner turns into Tung Tung Tung Sahur from the admin panel, and back',
   m.ownerAction('piece', 0); m.ownerAction('piece', 0);
   assert.equal(me.bp, 2);
   m.ownerAction('piece', 0);
-  assert.ok(me.sahur > 0 && me.sahur <= NR.SAHUR.TIME, 'three pieces: the usual 15 seconds');
+  assert.ok(me.sahur > 0 && me.sahur <= NR.SAHUR.TIME, 'three pieces: the usual 12 seconds');
 });
 
 // ------------------------------------------------------------- input bug

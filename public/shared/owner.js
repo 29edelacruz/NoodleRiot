@@ -10,7 +10,7 @@
   'use strict';
 
   /** SHA-256 of 'noodle-riot-owner:' + the owner's key. Written by admin-setup.js. */
-  NR.OWNER_HASH = 'ae9fd94049858e55748e30f2c4e90928639478f40787cb81d50f22f5c9b6260d';
+  NR.OWNER_HASH = '225774707abf45a6de2e5d8771f6328220aa7a58369dba8f5a08848e5cda8859';
 
   /** Cheats, as bits in one number so they fit in a network message. */
   NR.CHEAT = { GOD: 1, AMMO: 2, FAST: 4, JUMP: 8, POWER: 16, RAPID: 32, MEGA: 64 };

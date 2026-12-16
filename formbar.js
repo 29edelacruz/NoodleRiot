@@ -1,0 +1,121 @@
+/*
+ * formbar.js: talking to Formbar, to log people in and to take payment in digipogs.
+ * See https://github.com/csmith1188/Formbar.js/wiki/Upgrading-Your-App-to-Formbar-3
+ *
+ *   Logging in   the player's browser goes to Formbar's /oauth page, which sends it
+ *                back to this server's /login?token=... The token is checked by
+ *                asking Formbar whose it is (GET /api/v1/user/me).
+ *   Paying       an exchange in the player's name (their login token) and with their
+ *                digipog PIN: digipogs (item 0) from them to the game's owner, asking
+ *                nothing back (POST /api/v1/exchanges). Formbar answers 200 once it
+ *                is done; the exchange is then read back to make sure.
+ *
+ * The settings are in formbar.json next to server.js.
+ */
+'use strict';
+const fs = require('fs');
+
+const DEFAULTS = {
+  clientUrl: 'https://formbeta.yorktechapps.com',  // where people log in
+  apiUrl: 'https://formbarapi.yorktechapps.com',    // Formbar's API
+  ownerId: null,                                    // the Formbar user who is paid; no buying until it is set
+  coinsPerDigipog: 10,
+  packs: [10, 25, 50, 100]                          // digipogs per purchase on offer
+};
+
+/** formbar.json, checked, with defaults for anything missing or wrong. */
+function loadConfig(file) {
+  let c = {};
+  try { c = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') console.error(`  Could not read ${file}:`, e.message); }
+  return cleanConfig(c);
+}
+
+function cleanConfig(c = {}) {
+  const url = (u, d) => (typeof u === 'string' && /^https?:\/\/\S+$/.test(u.trim()) ? u.trim().replace(/\/+$/, '') : d);
+  const id = Number(c.ownerId), rate = Number(c.coinsPerDigipog);
+  const packs = (Array.isArray(c.packs) ? c.packs : DEFAULTS.packs).map(Number).filter((n) => Number.isInteger(n) && n > 0 && n <= 100000);
+  return {
+    clientUrl: url(c.clientUrl, DEFAULTS.clientUrl), apiUrl: url(c.apiUrl, DEFAULTS.apiUrl),
+    ownerId: Number.isInteger(id) && id > 0 ? id : null,
+    coinsPerDigipog: Number.isFinite(rate) && rate > 0 && rate <= 10000 ? rate : DEFAULTS.coinsPerDigipog,
+    packs: [...new Set(packs)].sort((a, b) => a - b).slice(0, 8)
+  };
+}
+
+/** Something Formbar refused, or could not be asked. `msg` is fit to show the player. */
+class FormbarError extends Error {
+  constructor(msg, status, relogin = false) { super(msg); this.status = status; this.relogin = relogin; }
+}
+
+async function call(cfg, method, route, token, body) {
+  let r;
+  try {
+    r = await fetch(cfg.apiUrl + route, {
+      method, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(10000),
+      headers: { Authorization: 'Bearer ' + token, Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) }
+    });
+  } catch (e) { throw new FormbarError('Could not reach Formbar. Try again in a minute.', 0); }
+  let data = null;
+  try { data = await r.json(); } catch (e) { /* not JSON */ }
+  return { status: r.status, data };
+}
+
+// Formbar 3 wraps answers as { success, data }; some answers are not wrapped.
+const unwrap = (d) => (d && typeof d === 'object' && 'success' in d && d.data && typeof d.data === 'object' ? d.data : d);
+const said = (d) => {
+  const e = d && (d.error || d.message || (d.data && (d.data.error || d.data.message)));
+  return typeof e === 'string' ? e : e && typeof e.message === 'string' ? e.message : '';
+};
+
+/** When a login token runs out (ms since 1970), read from inside it; null if it does not say. */
+function tokenExpiry(token) {
+  try {
+    const p = JSON.parse(Buffer.from(String(token).split('.')[1], 'base64url').toString('utf8'));
+    return Number.isFinite(p.exp) ? p.exp * 1000 : null;
+  } catch (e) { return null; }
+}
+
+/** Whose login token this is: { id, name }. Throws a FormbarError if Formbar does not know it. */
+async function whoIs(cfg, token) {
+  const { status, data } = await call(cfg, 'GET', '/api/v1/user/me', token);
+  const d = unwrap(data), id = Number(d && d.id);
+  if (status !== 200 || !Number.isInteger(id) || id <= 0) throw new FormbarError('Formbar did not accept that login.', status);
+  return { id, name: String(d.displayName || d.username || d.name || `Formbar user ${id}`).slice(0, 40) };
+}
+
+/**
+ * Pay the owner `digipogs` from the player `fromId`. Resolves to { exchangeId } once
+ * Formbar has done it; throws a FormbarError with a message for the player if not.
+ */
+async function pay(cfg, token, fromId, digipogs, pin, reason) {
+  const { status, data } = await call(cfg, 'POST', '/api/v1/exchanges', token, {
+    from: { id: fromId, type: 'user', offer: { 0: digipogs }, pin: String(pin) },
+    to: { id: cfg.ownerId, type: 'user', request: {} },
+    reason
+  });
+  const text = said(data);
+  if (status === 401) {
+    // Both a wrong PIN and a login that has run out are 401; Formbar's message tells them apart.
+    if (/pin/i.test(text) || !text) throw new FormbarError('That PIN is not right.', 401);
+    throw new FormbarError('Your Formbar login has run out. Log in again, then buy.', 401, true);
+  }
+  if (status === 403) throw new FormbarError('You do not have enough digipogs for that.', 403);
+  if (status === 404) throw new FormbarError('Formbar does not know the account the digipogs go to. The game’s owner needs to check ownerId in formbar.json.', 404);
+  if (status === 400) throw new FormbarError(`Formbar did not accept the payment${text ? `: ${text}` : '.'}`, 400);
+  const exchangeId = unwrap(data) && unwrap(data).exchangeId;
+  if (status === 201) { // left waiting for the owner to accept: not what was asked for, so call it off
+    if (exchangeId !== undefined) await call(cfg, 'POST', `/api/v1/exchanges/${encodeURIComponent(exchangeId)}/cancel`, token, { pin: String(pin) }).catch(() => {});
+    throw new FormbarError('Formbar did not complete the payment, so it was called off. Nothing was taken.', 201);
+  }
+  if (status !== 200 || exchangeId === undefined || exchangeId === null) throw new FormbarError(`Formbar could not complete the payment (error ${status}). Try again later.`, status);
+
+  // Read it back. If Formbar cannot be asked, its 200 already said the payment went through.
+  const check = await call(cfg, 'GET', `/api/v1/exchanges/${encodeURIComponent(exchangeId)}`, token).catch(() => null);
+  const x = check && check.status === 200 ? unwrap(check.data) : null;
+  if (x && (x.status !== 'completed' || Number(x.from && x.from.id) !== fromId || Number(x.to && x.to.id) !== cfg.ownerId || Number(x.from.offer && x.from.offer['0']) !== digipogs)) {
+    throw new FormbarError(`Formbar says that payment ${x.status === 'completed' ? 'does not match what was asked for' : `is ${x.status}`}. No coins were added.`, 200);
+  }
+  return { exchangeId: String(exchangeId) };
+}
+
+module.exports = { DEFAULTS, loadConfig, cleanConfig, FormbarError, whoIs, pay, tokenExpiry };

@@ -413,7 +413,11 @@
     rattler(g) { bar(g, '#2f9e7b', 9, 2, 8, 17, 2); bar(g, '#5d5a66', -3, 0, 8, 12); bar(g, '#48c79e', -9, -7, 34, 10); bar(g, '#5d5a66', 24, -5, 10, 5, 1); },
     disc(g) { bar(g, '#5d5a66', -4, 0, 9, 12); bar(g, '#ef7fb0', -8, -6, 26, 9); g.beginPath(); g.ellipse(25, -5, 13, 5, 0, 0, TAU); inked(g, '#e8edf2'); },
     rocket(g) { bar(g, '#5d5a66', 2, 3, 8, 12); bar(g, '#e36b2c', -18, -10, 48, 17, 7); poly(g, [[28, -8], [42, -14], [42, 11], [28, 5]]); inked(g, '#f7b23b'); g.beginPath(); g.arc(2, -10, 8, Math.PI, 0); g.lineWidth = 4; g.strokeStyle = INK; g.stroke(); },
-    steel(g, o) { if (o.n === 1) steelBall(g, 0, 0, 0.6); else { steelBall(g, -7.5, 0, 0.6); steelBall(g, 7.5, 0, 2); } },
+    steel(g, o) {
+      if (o.n === 1) steelBall(g, 0, 0, 0.6);
+      else if (o.n === 2 || !o.n) { steelBall(g, -7.5, 0, 0.6); steelBall(g, 7.5, 0, 2); }
+      else { steelBall(g, -7.5, 3, 0.6); steelBall(g, 7.5, 3, 2); steelBall(g, 0, -9, 1.2); } // a pile
+    },
     // Tung Tung Tung Sahur's bat: long, thick, plain wood.
     sahurbat(g) {
       poly(g, [[-10, -4], [22, -6], [62, -11], [84, -11], [90, -6], [90, 6], [84, 11], [62, 11], [22, 6], [-10, 4]]); inked(g, '#c98a4b');

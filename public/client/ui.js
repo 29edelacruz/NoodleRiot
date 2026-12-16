@@ -64,6 +64,7 @@
       btn(['Host online', h('small', {}, 'Open your own lobby and run it')], () => ui.show('host'), ''),
       btn(['Join online', h('small', {}, 'Pick a lobby on a server')], () => ui.show('join'), ''),
       btn(['Skins', h('small', {}, 'Dress up your fighters')], () => ui.show('skins', { from: 'main' }), ''),
+      btn(['Shop', h('small', {}, NR.app.account ? `${coinText(NR.app.account.coins)} · ${NR.app.account.name}` : 'Coins; log in with Formbar')], () => ui.show('shop'), ''),
       btn(['Settings', h('small', {}, 'Themes, controllers, keys, sound')], () => ui.show('settings'), ''),
       btn(['How to play', h('small', {}, 'Moves, weapons, stages')], () => ui.show('help'), ''),
       NR.isOwner() ? btn(['Admin', h('small', {}, 'Owner only: cheats, kicks and bans')], () => ui.show('admin', { from: 'main' }), '') : null);
@@ -73,6 +74,84 @@
     return h('section', { class: 'screen mainmenu', style: { '--w': '520px' } }, logo, menu,
       touch ? h('p', { class: 'foot row' }, full, h('span', {}, 'In a fight, the ❚❚ button pauses.'))
         : h('p', { class: 'foot' }, 'Fullscreen: F11. Esc pauses.'));
+  };
+
+  const coinText = (n) => `${n.toLocaleString()} ${n === 1 ? 'coin' : 'coins'}`;
+
+  // ---- coins and the shop (accounts.js on the server; prices and rates in shared/shop.js)
+
+  S.shop = () => {
+    const A = NR.app, acc = A.account, offer = A.offer;
+    const top = [back('main'), h('h2', {}, 'Shop')];
+    const wrap = (...kids) => h('section', { class: 'screen', style: { '--w': 'min(680px, 100vw)' } }, top, kids);
+    const E = NR.EARN;
+    const earn = [h('h3', {}, 'Earning coins'),
+      h('p', {}, `Play online matches with at least one other person while logged in: ${E.match} for playing to the end, ${E.ko} for each KO, ${E.round} for each round you win, ${E.win} for winning the match. Up to ${E.most} a match. Matches where you used the owner’s cheats do not count.`)];
+    if (!A.servedBy) {
+      return wrap(h('div', { class: 'note' }, h('p', {}, 'Coins are kept by the game’s server. Open the game from its server’s address (like http://192.168.1.20:3000) to log in with Formbar.')), earn);
+    }
+    if (!acc) {
+      return wrap(h('p', { class: 'lead' }, 'Log in with your Formbar account to keep coins and spend them here.'),
+        h('div', { class: 'row' }, btn('Log in with Formbar', () => { location.href = '/login'; }, 'btn go')),
+        h('p', { class: 'note' }, 'You can still play without logging in; you just do not earn coins.'), earn);
+    }
+
+    // Buying coins with digipogs.
+    const status = h('div', {});
+    let pick = offer && offer.packs[0];
+    const say = (ok, msg) => status.replaceChildren(h('div', { class: ok ? 'note' : 'note bad' }, h('p', {}, msg)));
+    const pin = h('input', { type: 'password', inputmode: 'numeric', maxlength: 6, autocomplete: 'off', placeholder: '4–6 digits', 'aria-label': 'Digipog PIN',
+      onkeydown: (e) => { if (e.key === 'Enter') buy(); } });
+    const buyBtn = btn('Buy', () => buy(), 'btn go');
+    const buy = async () => {
+      if (buyBtn.disabled) return;
+      if (!/^\d{4,6}$/.test(pin.value)) { say(false, 'Type your digipog PIN: 4 to 6 digits.'); return; }
+      buyBtn.disabled = true;
+      status.replaceChildren(h('p', { class: 'lead' }, 'Paying through Formbar…'));
+      const d = await A.buyCoins(pick.digipogs, pin.value);
+      pin.value = '';
+      buyBtn.disabled = false;
+      if (d.ok) { toast(d.msg, 4000); ui.refresh(); return; }
+      say(false, d.msg);
+      if (d.login) status.append(h('div', { class: 'row' }, btn('Log in again', () => { location.href = '/login'; }, 'btn')));
+    };
+    const packs = offer && offer.ready ? h('div', { class: 'chips' }, offer.packs.map((p) => {
+      const chip = h('button', { class: 'chip' + (p === pick ? ' on' : ''), onclick: sound(() => { pick = p; for (const c of packs.children) c.classList.toggle('on', c === chip); }) },
+        `${p.coins} coins · ${p.digipogs} digipogs`);
+      return chip;
+    })) : null;
+    const buying = !offer ? [] : !offer.ready ? [h('div', { class: 'note' }, h('p', {}, offer.why))]
+      : [h('p', {}, `${offer.rate} coins for each digipog. The digipogs go to the game’s owner on Formbar, and cannot be refunded.`),
+        packs,
+        h('label', { class: 'field', style: { maxWidth: '240px', marginTop: '14px' } }, h('span', {}, 'Your digipog PIN'), pin),
+        h('div', { class: 'row' }, buyBtn), status,
+        h('p', { class: 'foot' }, 'Your PIN goes to this game’s server, which passes it to Formbar to make the payment. It is never saved.')];
+
+    const items = NR.SHOP.length ? h('div', { class: 'rooms' }, NR.SHOP.map((it) => {
+      const have = acc.items.includes(it.id);
+      return h('div', { class: 'room' }, h('b', { class: 'given' }, it.name), h('span', {}, `${coinText(it.price)}${it.about ? ' · ' + it.about : ''}`),
+        h('div', { class: 'row' }, have ? h('span', {}, 'Yours') : btn('Buy', async () => { const d = await A.buyItem(it.id); toast(d.msg, 4000); if (d.ok) ui.refresh(); }, 'btn', { disabled: acc.coins < it.price })));
+    })) : h('p', {}, 'Nothing for sale yet. Check back later.');
+
+    return wrap(
+      h('div', { class: 'row spread' }, h('p', { class: 'lead', style: { margin: 0 } }, `You have ${coinText(acc.coins)}`),
+        h('span', {}, `Logged in as ${acc.name} · `, h('a', { href: '/logout' }, 'Log out'))),
+      h('h3', {}, 'For sale'), items,
+      h('h3', {}, 'Buy coins with digipogs'), buying,
+      earn);
+  };
+
+  /** While trying to get back into the lobby after the connection dropped. */
+  S.rejoin = ({ until }) => {
+    const left = h('b', {}, '');
+    const tick = () => { left.textContent = String(Math.max(0, Math.ceil((until - Date.now()) / 1000))); };
+    tick();
+    const timer = setInterval(tick, 250);
+    ui.stopListening = () => { clearInterval(timer); ui.stopListening = null; };
+    return h('section', { class: 'screen center', style: { '--w': '520px' } },
+      h('h2', {}, 'Getting you back in…'),
+      h('p', { class: 'lead' }, 'Your place in the lobby is kept for ', left, ' more seconds. After that a bot takes over.'),
+      h('div', { class: 'row' }, btn('Stop trying', () => NR.app.stopRejoin())));
   };
 
   /** A button for something hard to take back: it only acts on a second press. */
@@ -258,10 +337,10 @@
     const closer = (r) => twice('Close', 'Really close?', () => A.conn.send({ t: 'close', id: r.id }), 'Sends everyone in it back to this list. Only you can, because the server is on this PC.');
     const row = (r) => h('div', { class: 'room' },
       h('b', { class: 'given' }, r.name),
-      h('span', {}, `Host: ${r.host} · ${r.people} of ${r.size} players · ${r.playing ? 'fighting now' : 'in the lobby'}`),
+      h('span', {}, r.id === A.held ? 'Your place here is kept for a few more seconds.' : `Host: ${r.host} · ${r.people} of ${r.size} players · ${r.playing ? 'fighting now' : 'in the lobby'}`),
       h('div', { class: 'row' },
         A.owner ? closer(r) : null,
-        btn(r.playing || r.people >= r.size ? 'Watch' : 'Join', () => A.conn.send({ t: 'enter', id: r.id }), 'btn')));
+        btn(r.id === A.held ? 'Go back' : r.playing || r.people >= r.size ? 'Watch' : 'Join', () => A.conn.send({ t: 'enter', id: r.id }), r.id === A.held ? 'btn go' : 'btn')));
     return h('section', { class: 'screen wide', style: { '--w': 'min(820px, 100vw)' } },
       h('button', { class: 'back', onclick: sound(() => A.leaveOnline()), 'data-back': 'leave' }, '‹ Disconnect'),
       h('div', { class: 'row spread' }, h('h2', {}, 'Lobbies'), h('div', { class: 'row' }, A.shareText ? h('code', {}, A.shareText) : null, A.admin ? btn('Admin', () => ui.show('admin', { from: 'rooms' }), 'btn small') : null)),
@@ -335,7 +414,7 @@
         slot: i, skin: s.skin, name: s.name,
         skinBtn: s.id === me ? btn('Change skin', () => ui.show('skins', { from: 'lobby', player: 0, slot: i }), 'btn small') : null,
         tags: [s.id === me ? 'You' : null, s.id === L.hostId ? 'Host' : null].filter(Boolean),
-        sub: s.id === me ? '' : pingText(s), pingId: s.id === me ? null : s.id,
+        sub: s.away ? 'Away: coming back?' : s.id === me ? '' : pingText(s), pingId: s.id === me || s.away ? null : s.id,
         promote: runs && s.id !== me && s.id !== L.hostId && !L.playing ? () => send({ t: 'promote', id: s.id }) : null,
         remove: runs && s.id !== me && !L.playing ? () => send({ t: 'kick', id: s.id }) : null
       }, o);
@@ -767,6 +846,7 @@
           return h('tr', { style: { '--c': tint(r) } }, h('td', {}, h('span', {}), r.name + (r.bot ? ' (bot)' : '')),
             h('td', {}, info.rules.mode === 'rounds' ? String(s.wins) : ''), h('td', {}, String(s.kos)), h('td', {}, String(s.dealt)), h('td', {}, String(s.falls)));
         })),
+      online && NR.app.earned ? h('p', { class: 'lead' }, `You earned ${coinText(NR.app.earned)}.`) : null,
       h('div', { class: 'row' }, online
         ? [btn('Back to lobby', () => NR.app.toLobby(), 'btn go'), btn('Leave lobby', () => NR.app.leaveLobby())]
         : [btn('Rematch', () => NR.app.startLocal(), 'btn go'), btn('Change setup', () => NR.app.quit('local')), btn('Main menu', () => NR.app.quit())]));

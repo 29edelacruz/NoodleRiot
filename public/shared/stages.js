@@ -11,6 +11,8 @@
  * hazards   see hazardAt() below
  * props     crates and explosive barrels: [kind, x, y]
  * spawns    eight starting points, one per slot
+ * owner     only the game's owner can pick it (never in the shuffle)
+ * custom    a community level (levels.js)
  *
  * Anything that moves is a pure function of the tick number. That means the
  * server never has to send platform or hazard positions: every client already
@@ -190,7 +192,17 @@
       spawns: [[300, 650], [1300, 650], [410, 390], [1190, 390], [400, 650], [1200, 650], [235, 270], [1365, 270]]
     }
   };
-  NR.STAGE_IDS = Object.keys(NR.STAGES);
+  // The owner's empty test map: a floor and nothing else.
+  NR.STAGES.testlab = {
+    name: 'Test Lab', blurb: 'Owner only. Nothing here but the floor.', owner: true,
+    gravity: 1, ice: false,
+    solids: [[60, 700, 1480, 300]], planks: [], hazards: [], props: [],
+    spawns: [[300, 650], [1300, 650], [500, 650], [1100, 650], [700, 650], [900, 650], [400, 650], [1200, 650]]
+  };
+
+  NR.STAGE_IDS = Object.keys(NR.STAGES); // the built-in stages
+  NR.OWNER_STAGES = NR.STAGE_IDS.filter((id) => NR.STAGES[id].owner);
+  NR.PUBLIC_STAGES = NR.STAGE_IDS.filter((id) => !NR.STAGES[id].owner);
 
   const TAU = Math.PI * 2;
 

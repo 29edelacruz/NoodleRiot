@@ -25,13 +25,21 @@
  * within a week earns a 24-hour ban. The owner can rename anyone, to a name of their
  * choosing, with or without that warning; a rename alone never bans. Bans and those warnings are kept in bans.json.
  *
+ * Logging in with Formbar is optional (accounts.js): logged-in players keep coins,
+ * earned in online matches against other people or bought with digipogs.
+ *
+ * Someone who leaves a lobby, or loses their connection, keeps their place for
+ * HOLD_SECONDS: their fighter waits for them, and connecting again (or joining the
+ * same lobby again) puts them straight back. After that a bot takes over.
+ *
  * Messages are JSON; `t` is the type.
- *   client -> server   hello, ping, rtt, skin, owner (the owner's key, if not sent in hello)
+ *   client -> server   hello (rejoin: true to go straight back to a place kept for this player),
+ *                      ping, rtt, skin, owner (the owner's key, if not sent in hello)
  *                      outside a lobby: create, enter, and on the server's own PC: close
  *                      inside one: exit, i (input), and from its host: setup, start, stop, kick, promote
  *                      from the owner: adm (list, kick, drop, ban, unban, unbanall, rename, forgive, join,
  *                      lname, stop, close, say, lock, cheats, act)
- *   server -> client   welcome, rooms, pong, error, owner, renamed, notice, adm
+ *   server -> client   welcome, rooms, pong, error, owner, renamed, notice, adm, coins
  *                      entered, left, lobby, round, s (snapshot), end
  */
 'use strict';
@@ -42,6 +50,8 @@ const path = require('path');
 const { WebSocketServer } = require('ws');
 const NR = require('./load-shared.js');
 const { isBadName } = require('./moderation.js');
+const { Accounts } = require('./accounts.js');
+const formbar = require('./formbar.js');
 
 const { C } = NR;
 const ROOT = path.join(__dirname, 'public');
@@ -52,6 +62,7 @@ const SNAP_EVERY = 2;       // ticks between snapshots: 30 per second
 const STRIKE_DAYS = 7;      // how long an inappropriate name is remembered
 const NAME_BAN_HOURS = 24;  // the ban for a second one
 const BAN_HOURS = [1, 24, 168, 0]; // what the owner can choose; 0 is for ever
+const HOLD_SECONDS = 30;    // how long a place is kept for someone who left
 const OWNER_ACTS = ['give', 'heal', 'healall', 'smite', 'launch', 'freeze', 'rain', 'win', 'skip', 'sahur', 'unsahur', 'piece'];
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
 
@@ -81,7 +92,8 @@ function lanAddresses() {
 
 // ------------------------------------------------------------------- web page
 
-function serveFile(req, res, port) {
+function serveFile(req, res, port, accounts) {
+  if (accounts && accounts.route(req, res)) return; // /login, /logout, /api/me, buying
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return; }
   let url;
   try { url = decodeURIComponent(req.url.split('?')[0]); } catch (e) { res.writeHead(400).end(); return; }
@@ -180,8 +192,14 @@ const presetName = () => NR.LOOKS[Math.floor(Math.random() * NR.LOOKS.length)].n
 const readSkin = (s) => (s && typeof s === 'object' ? NR.cleanSkin(s) : null);
 
 class Hall {
-  /** @param {object} o  { bans: file to keep bans in (none: memory only), ownerHash: who the owner is } */
+  /** @param {object} o  { bans: file to keep bans in (none: memory only), ownerHash: who the owner is, accounts, holdMs } */
   constructor(o = {}) {
+    this.accounts = o.accounts || null;
+    this.holdMs = o.holdMs === undefined ? HOLD_SECONDS * 1000 : o.holdMs;
+    // Coins change in matches and in the shop page: tell whoever is playing on that account.
+    if (this.accounts) this.accounts.onChange((id, coins, gained, why) => {
+      for (const c of this.clients.values()) if (c.account && c.account.id === id) send(c, { t: 'coins', coins, gained, why });
+    });
     this.clients = new Map(); // id -> client
     this.lobbies = new Map(); // id -> Lobby
     this.nextId = 1;
@@ -191,22 +209,39 @@ class Hall {
     this.started = Date.now();
   }
 
-  /** @param {object} from  origin(): { ip, here } */
-  connect(ws, from) {
-    const c = { id: this.nextId++, ws, owner: from.here, ip: from.ip, cid: null, admin: false, cheats: 0, keyTries: 0, lobby: null, name: '', skin: null, rtt: 0, queue: [], last: { m: 0, a: null }, ack: 0, seen: null, ready: false, budget: 200 };
+  /**
+   * @param {object} from  origin(): { ip, here }
+   * @param {?object} account  the Formbar account this browser is logged in with: { id, name }
+   */
+  connect(ws, from, account = null) {
+    const c = { id: this.nextId++, ws, owner: from.here, ip: from.ip, cid: null, key: null, account, admin: false, cheats: 0, keyTries: 0, lobby: null, name: '', skin: null, rtt: 0, queue: [], last: { m: 0, a: null }, ack: 0, seen: null, ready: false, budget: 200 };
     ws.on('message', (raw) => {
       if (c.budget-- <= 0) { ws.terminate(); return; } // refilled every second; stops floods
       let d;
       try { d = JSON.parse(raw); } catch (e) { return; }
       if (d && typeof d === 'object') this.receive(c, d);
     });
-    ws.on('close', () => {
-      if (!this.clients.delete(c.id)) return;
-      console.log(`  - ${c.name} left (${this.clients.size} connected)`);
-      if (c.lobby) c.lobby.leave(c);
-    });
+    ws.on('close', () => this.gone(c));
     ws.on('error', () => {});
     setTimeout(() => { if (!c.ready) ws.close(); }, 5000).unref();
+  }
+
+  /** Someone's connection closed. If they were in a lobby, their place there is kept for a while. */
+  gone(c) {
+    if (!this.clients.delete(c.id)) return;
+    console.log(`  - ${c.name} left (${this.clients.size} connected)`);
+    if (c.lobby) c.lobby.leave(c, !c.noHold); // banned or disconnected by the owner: no place kept
+  }
+
+  /** The place someone (by `key`) left in a lobby and can still come back to: { lobby, id }. */
+  findHeld(key) {
+    for (const lobby of this.lobbies.values()) for (const a of lobby.away.values()) if (a.key === key) return { lobby, id: a.id };
+    return null;
+  }
+
+  /** Someone kept a place in a lobby but is going somewhere else: give it up. */
+  letGo(c) {
+    for (const lobby of [...this.lobbies.values()]) if (lobby.away.has(c.id)) lobby.release(c.id);
   }
 
   hello(c, d) {
@@ -220,6 +255,8 @@ class Hall {
     if (ban) { console.log(`  Refused ${cleanName(d.name) || 'someone'}: banned`); return refuse(banText(ban)); }
     if (this.locked && !c.admin) return refuse('This server is not letting anyone new in right now. Try again later.');
     c.name = cleanName(d.name) || `Player ${c.id}`;
+    // Who this is, to give back a place they left: their Formbar account, or else their browser.
+    c.key = c.account ? 'fb:' + c.account.id : c.cid ? 'b:' + c.cid : null;
     let renamed = false;
     if (!c.admin && isBadName(c.name)) {
       if (this.offend(c, 'name')) return;
@@ -227,12 +264,19 @@ class Hall {
     }
     c.ready = true;
     c.skin = readSkin(d.skin);
+    // Coming back after the connection dropped: the server may not have noticed yet that the old one is dead.
+    if (d.rejoin === true && c.key) for (const o of [...this.clients.values()]) if (o.key === c.key && o.lobby) { this.gone(o); o.ws.terminate(); }
+    let held = c.key && this.findHeld(c.key);
+    if (held && this.clients.has(held.id)) held = null; // they are still here, in another tab
+    if (held) c.id = held.id; // the same id, so the fighter in the match is theirs again
     this.clients.set(c.id, c);
-    console.log(`  + ${c.name} joined${c.admin ? ' (the owner)' : ''} (${this.clients.size} connected)`);
+    console.log(`  + ${c.name} joined${c.admin ? ' (the owner)' : ''}${c.account ? ` (Formbar: ${c.account.name})` : ''} (${this.clients.size} connected)`);
     // ownerHash: whose key this server takes, so the owner can tell a different copy of the game.
-    send(c, { t: 'welcome', id: c.id, owner: c.owner, admin: c.admin, ownerHash: this.ownerHash || '' });
+    send(c, { t: 'welcome', id: c.id, owner: c.owner, admin: c.admin, ownerHash: this.ownerHash || '', held: held ? held.lobby.id : null, account: c.account && this.accounts ? this.accounts.view(c.account.id) : null });
     if (renamed) this.renamed(c, `That name is not allowed here, so you are ${c.name}. Another name like that gets you banned for ${NAME_BAN_HOURS} hours.`);
-    send(c, this.list());
+    // Straight back in after losing the connection; otherwise their lobby is marked in the list.
+    if (held && d.rejoin === true) held.lobby.rejoin(c);
+    else send(c, this.list());
   }
 
   // ---- moderation
@@ -259,7 +303,7 @@ class Hall {
   ban(c, hours, reason) {
     const ban = this.bans.add(c, hours, reason);
     console.log(`  ${c.name} was banned ${hours ? `for ${hours} hours` : 'for good'}: ${reason}`);
-    const out = (o) => { send(o, { t: 'error', msg: banText(ban) }); o.ws.close(); };
+    const out = (o) => { o.noHold = true; send(o, { t: 'error', msg: banText(ban) }); o.ws.close(); };
     for (const o of [...this.clients.values()]) if (o !== c && !o.admin && ((ban.ip && o.ip === ban.ip) || (ban.cid && o.cid === ban.cid))) out(o);
     out(c);
   }
@@ -273,7 +317,7 @@ class Hall {
         if (other && who.lobby) { console.log(`  The owner removed ${who.name} from "${who.lobby.name}"`); who.lobby.removed.add(who.id); who.lobby.expel(who, 'The owner of the game removed you from the lobby.'); }
         break;
       case 'drop': // off the server, free to come back
-        if (other) { console.log(`  The owner disconnected ${who.name}`); send(who, { t: 'error', msg: 'The owner of the game disconnected you.' }); who.ws.close(); }
+        if (other) { console.log(`  The owner disconnected ${who.name}`); who.noHold = true; send(who, { t: 'error', msg: 'The owner of the game disconnected you.' }); who.ws.close(); }
         break;
       case 'ban':
         if (other) this.ban(who, BAN_HOURS.includes(d.hours) ? d.hours : 24, 'Banned by the owner');
@@ -291,10 +335,11 @@ class Hall {
       case 'join': // any lobby, even a full one or one they were removed from
         if (!lobby) send(c, { t: 'left', msg: 'That lobby has closed.' });
         else if (c.lobby === lobby) { send(c, { t: 'entered', id: lobby.id }); lobby.send(true); if (lobby.match) lobby.sendRound(c); }
-        else { if (c.lobby) c.lobby.leave(c); lobby.join(c); }
+        else if (lobby.away.has(c.id)) { if (c.lobby) c.lobby.leave(c, true); lobby.rejoin(c); }
+        else { if (c.lobby) c.lobby.leave(c, true); this.letGo(c); lobby.join(c); }
         break;
       case 'lname':
-        if (lobby) { lobby.name = cleanName(d.name, 24) || `${lobby.clients.get(lobby.hostId).name}’s lobby`; lobby.send(); }
+        if (lobby) { lobby.name = cleanName(d.name, 24) || `${lobby.hostName()}’s lobby`; lobby.send(); }
         break;
       case 'say': {
         const msg = cleanName(d.msg, 160);
@@ -325,9 +370,10 @@ class Hall {
       case 'cheats':
         c.cheats = NR.cleanCheats(d.bits);
         if (match) match.setCheats(c.id, c.cheats);
+        if (match && c.cheats) c.lobby.cheated.add(c.id); // no coins for that match
         break;
       case 'act':
-        if (match && OWNER_ACTS.includes(d.what)) match.ownerAction(d.what, d.target, String(d.weapon || ''));
+        if (match && OWNER_ACTS.includes(d.what)) { match.ownerAction(d.what, d.target, String(d.weapon || '')); c.lobby.cheated.add(c.id); }
         break;
     }
     send(c, this.adminView(c));
@@ -338,10 +384,10 @@ class Hall {
     return {
       t: 'adm', cheats: c.cheats, locked: this.locked, up: Date.now() - this.started, lobby: c.lobby ? c.lobby.id : null,
       players: [...this.clients.values()].map((o) => ({
-        id: o.id, name: o.name, ip: o.ip, admin: o.admin, me: o === c, warned: !o.admin && this.bans.warned(o),
+        id: o.id, name: o.name, ip: o.ip, admin: o.admin, me: o === c, warned: !o.admin && this.bans.warned(o), formbar: o.account ? o.account.name : null,
         lobby: o.lobby ? o.lobby.name : null, lobbyId: o.lobby ? o.lobby.id : null, playing: !!(o.lobby && o.lobby.match)
       })),
-      lobbies: [...this.lobbies.values()].map((l) => ({ id: l.id, name: l.name, host: l.clients.get(l.hostId).name, people: l.clients.size, size: l.slots.length, playing: !!l.match })),
+      lobbies: [...this.lobbies.values()].map((l) => ({ id: l.id, name: l.name, host: l.hostName(), people: l.clients.size, size: l.slots.length, playing: !!l.match })),
       bans: this.bans.active().map((b) => ({ id: b.id, name: b.name, ip: b.ip, at: b.at, until: b.until, reason: b.reason }))
     };
   }
@@ -367,6 +413,7 @@ class Hall {
   }
 
   create(c, d) {
+    this.letGo(c);
     if (this.lobbies.size >= MAX_LOBBIES) return send(c, { t: 'left', msg: 'There are too many lobbies on this server. Join one instead.' });
     let name = cleanName(d.name, 24);
     if (name && !c.admin && isBadName(name)) {
@@ -381,13 +428,15 @@ class Hall {
   }
 
   enter(c, lobby) {
+    if (lobby && lobby.away.has(c.id)) { lobby.rejoin(c); return; } // back to the place they left
+    this.letGo(c);
     const no = !lobby ? 'That lobby has closed.' : c.admin ? null : lobby.removed.has(c.id) ? 'The host removed you from that lobby.' : lobby.clients.size >= MAX_IN_LOBBY ? 'That lobby is full.' : null;
     if (no) { send(c, { t: 'left', msg: no }); send(c, this.list()); } else lobby.join(c);
   }
 
   list() {
     return { t: 'rooms', list: [...this.lobbies.values()].map((l) => ({
-      id: l.id, name: l.name, host: l.clients.get(l.hostId).name, people: l.slots.filter((s) => s && !s.bot).length, size: l.slots.length,
+      id: l.id, name: l.name, host: l.hostName(), people: l.slots.filter((s) => s && !s.bot).length, size: l.slots.length,
       playing: !!l.match, stage: l.stage, rules: l.rules
     })) };
   }
@@ -423,10 +472,22 @@ class Lobby {
     this.rules = NR.cleanRules({});
     this.stage = 'random';
     this.match = null; this.roundId = 0; this.events = [];
+    this.away = new Map();                   // id -> someone who left and can come back: { id, key, name, skin, account, until, timer }
+    this.people = [];                        // the people (not bots) in the match being played, by id
+    this.cheated = new Set();                // ids of whoever used the owner's cheats or tricks in it
   }
 
   /** Whoever opened the lobby or was promoted; if they leave, whoever has been in it longest. */
-  get hostId() { return this.clients.has(this.host) ? this.host : this.clients.keys().next().value; }
+  get hostId() {
+    if (this.clients.has(this.host)) return this.host;
+    const first = this.clients.keys().next().value;
+    return first === undefined ? null : first;
+  }
+
+  hostName() { const h = this.person(this.hostId) || this.away.values().next().value; return h ? h.name : '?'; }
+
+  /** Someone with a place here, there now or away. */
+  person(id) { return this.clients.get(id) || this.away.get(id); }
 
   // ---- people coming and going
 
@@ -447,26 +508,74 @@ class Lobby {
     if (i >= 0) this.slots[i] = { id: c.id };
   }
 
-  leave(c) {
+  /** `hold`: keep their place (and their fighter) for a while, if they had one. */
+  leave(c, hold = false) {
     if (!this.clients.delete(c.id)) return;
     c.lobby = null;
-    this.slots = this.slots.map((s) => (s && s.id === c.id ? null : s));
-    if (this.match) this.match.makeBot(c.id, 'normal'); // a bot takes over so the fight goes on
-    if (!this.clients.size) { this.match = null; this.hall.lobbies.delete(this.id); this.hall.changed(); console.log(`  "${this.name}" closed`); return; }
+    const seated = this.slots.some((s) => s && s.id === c.id);
+    if (hold && seated && c.key && this.hall.holdMs > 0) {
+      const timer = setTimeout(() => this.release(c.id), this.hall.holdMs);
+      timer.unref();
+      this.away.set(c.id, { id: c.id, key: c.key, name: c.name, skin: c.skin, account: c.account, until: Date.now() + this.hall.holdMs, timer });
+      console.log(`  "${this.name}": ${c.name}'s place is kept for ${Math.round(this.hall.holdMs / 1000)} seconds`);
+      this.send();
+      return;
+    }
+    this.free(c.id);
+  }
+
+  /** Someone's place goes: an empty slot, and a bot finishes their fight. */
+  free(id) {
+    this.slots = this.slots.map((s) => (s && s.id === id ? null : s));
+    if (this.match) this.match.makeBot(id, 'normal'); // a bot takes over so the fight goes on
+    if (!this.clients.size && !this.away.size) { this.shut(); return; }
     for (const o of this.clients.values()) this.seat(o); // spectators move up
     this.send();
   }
 
-  /** Send someone back to the list of lobbies. */
-  expel(c, msg) { this.leave(c); send(c, { t: 'left', msg }); send(c, this.hall.list()); }
+  /** Someone who left did not come back in time. */
+  release(id) {
+    const a = this.away.get(id);
+    if (!a) return;
+    clearTimeout(a.timer);
+    this.away.delete(id);
+    if (this.hall.lobbies.get(this.id) !== this) return; // closed meanwhile
+    console.log(`  "${this.name}": ${a.name} did not come back${this.match ? '; a bot takes over' : ''}`);
+    this.free(id);
+  }
 
-  close(msg) { for (const c of [...this.clients.values()]) this.expel(c, msg); }
+  /** Someone came back within the time: the same place, and their fighter if a match is on. */
+  rejoin(c) {
+    const a = this.away.get(c.id);
+    clearTimeout(a.timer);
+    this.away.delete(c.id);
+    Object.assign(c, { lobby: this, queue: [], ack: 0, seen: null, last: { m: 0, a: null } });
+    this.clients.set(c.id, c);
+    console.log(`  "${this.name}": ${c.name} came back`);
+    send(c, { t: 'entered', id: this.id, back: true });
+    this.send();
+    if (this.match) this.sendRound(c);
+  }
+
+  shut() {
+    for (const a of this.away.values()) clearTimeout(a.timer);
+    this.away.clear();
+    this.match = null; this.hall.lobbies.delete(this.id); this.hall.changed(); console.log(`  "${this.name}" closed`);
+  }
+
+  /** Send someone back to the list of lobbies. `hold`: they chose to go, and can come back. */
+  expel(c, msg, hold = false) { this.leave(c, hold); send(c, { t: 'left', msg }); send(c, this.hall.list()); }
+
+  close(msg) {
+    for (const c of [...this.clients.values()]) this.expel(c, msg);
+    if (this.hall.lobbies.get(this.id) === this) this.shut(); // nobody left to wait for
+  }
 
   // ---- messages from people in this lobby
 
   receive(c, d) {
     if (d.t === 'i') return this.input(c, d);
-    if (d.t === 'exit') return this.expel(c, null);
+    if (d.t === 'exit') return this.expel(c, null, true);
     if (c.id !== this.hostId && !c.admin) return; // the owner can run any lobby
 
     if (d.t === 'stop' && this.match) return this.stop();
@@ -475,6 +584,7 @@ class Lobby {
       return;
     }
     if (d.t === 'kick') {
+      if (this.away.has(d.id)) { this.removed.add(d.id); this.release(d.id); return; } // no place kept for them, then
       const o = this.clients.get(d.id);
       if (o && o !== c && !o.admin) { this.removed.add(o.id); this.expel(o, 'The host removed you from the lobby.'); }
       return;
@@ -513,12 +623,14 @@ class Lobby {
     const roster = [], skins = this.skins();
     this.slots.forEach((s, slot) => {
       if (!s) return;
-      const c = this.clients.get(s.id);
+      const c = this.person(s.id);
       roster.push({ id: s.id, slot, name: s.bot ? NR.LOOKS[slot].name : c.name, bot: s.bot || null, skin: skins[slot] });
     });
     if (roster.length < 2) return;
     this.match = new NR.Match({ roster, rules: this.rules, stage: this.stage });
-    for (const c of this.clients.values()) if (c.admin && c.cheats) this.match.setCheats(c.id, c.cheats);
+    this.people = roster.filter((r) => !r.bot).map((r) => r.id);
+    this.cheated = new Set();
+    for (const c of this.clients.values()) if (c.admin && c.cheats) { this.match.setCheats(c.id, c.cheats); this.cheated.add(c.id); }
     console.log(`  "${this.name}": ${roster.map((r) => r.name + (r.bot ? ' (bot)' : '')).join(' vs ')}`);
     this.send();
     this.beginRound();
@@ -556,8 +668,25 @@ class Lobby {
       console.log(`  "${this.name}": ${w.name} won the match.`);
       const info = match.info();
       this.match = null;
+      this.reward(match);
       this.broadcast({ t: 'end', result: match.done, info });
       this.send();
+    }
+  }
+
+  /** Coins for the logged-in people who played the match to the end (or were coming back to it). */
+  reward(match) {
+    const accounts = this.hall.accounts;
+    if (!accounts) return;
+    // Different people, not connections: two tabs on one account do not count twice.
+    const who = (id) => { const p = this.person(id); return p && (p.key || 'id' + id); };
+    const people = new Set(this.people.map(who).filter(Boolean)).size;
+    const paid = new Set();
+    for (const id of this.people) {
+      const p = this.person(id), r = match.roster.find((q) => q.id === id);
+      if (!p || !p.account || !r || r.bot || this.cheated.has(id) || paid.has(p.account.id)) continue; // a bot finished it for them
+      const n = NR.coinsFor(match.done, id, people);
+      if (n > 0) { paid.add(p.account.id); accounts.addCoins(p.account.id, n, 'match'); }
     }
   }
 
@@ -573,7 +702,7 @@ class Lobby {
   }
 
   /** What each slot wears. This is the copy everyone sees, in the lobby and in matches. */
-  skins() { return NR.assignSkins(this.slots.map((s) => s && (s.bot ? s : { skin: this.clients.get(s.id).skin }))); }
+  skins() { return NR.assignSkins(this.slots.map((s) => s && (s.bot ? s : { skin: this.person(s.id).skin }))); }
 
   /** Trying on skins sends many changes; pass them on at most ten times a second. */
   sendSoon() {
@@ -591,8 +720,8 @@ class Lobby {
       slots: this.slots.map((s, i) => {
         if (!s) return null;
         if (s.bot) return { id: s.id, slot: i, bot: s.bot, name: NR.LOOKS[i].name, skin: skins[i] };
-        const c = this.clients.get(s.id);
-        return { id: s.id, slot: i, name: c.name, rtt: c.rtt, skin: skins[i] };
+        const c = this.person(s.id);
+        return { id: s.id, slot: i, name: c.name, rtt: c.rtt || 0, skin: skins[i], away: this.away.has(s.id) || undefined };
       }),
       watching: [...this.clients.values()].filter((c) => !this.slots.some((s) => s && s.id === c.id)).map((c) => c.name)
     });
@@ -609,13 +738,15 @@ function round2(key, v) { return typeof v === 'number' ? Math.round(v * 100) / 1
 
 /**
  * Start the server. Resolves once it is listening; also used by the tests.
- * @param {object} [o]  { bans: file for the ban list, ownerHash: overrides owner.js }
+ * @param {object} [o]  { bans: file for the ban list, ownerHash: overrides owner.js,
+ *                      accounts: file for coins and logins, formbar: formbar.json's settings, holdMs }
  */
 function startServer(port, o = {}) {
-  const hall = new Hall(o);
-  const server = http.createServer((req, res) => serveFile(req, res, server.address().port));
+  const accounts = new Accounts({ file: o.accounts, config: o.formbar });
+  const hall = new Hall({ ...o, accounts });
+  const server = http.createServer((req, res) => serveFile(req, res, server.address().port, accounts));
   const wss = new WebSocketServer({ server, path: '/play', maxPayload: 2048, perMessageDeflate: false });
-  wss.on('connection', (ws, req) => { req.socket.setNoDelay(true); hall.connect(ws, origin(req)); });
+  wss.on('connection', (ws, req) => { req.socket.setNoDelay(true); hall.connect(ws, origin(req), accounts.accountOf(req)); });
   wss.on('error', () => {}); // reported by the http server below
 
   // Timers are imprecise, so count elapsed time and run however many ticks are due.
@@ -633,8 +764,8 @@ function startServer(port, o = {}) {
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, () => resolve({
-      hall, port: server.address().port,
-      close: () => { clearInterval(loop); clearInterval(second); for (const ws of wss.clients) ws.terminate(); wss.close(); server.close(); }
+      hall, accounts, port: server.address().port,
+      close: () => { clearInterval(loop); clearInterval(second); accounts.flush(); for (const ws of wss.clients) ws.terminate(); wss.close(); server.close(); }
     }));
   });
 }
@@ -642,7 +773,8 @@ function startServer(port, o = {}) {
 if (require.main === module) {
   const port = Number(process.argv[2] || process.env.PORT || 3000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) { console.error('Usage: node server.js [port]'); process.exit(1); }
-  startServer(port, { bans: path.join(__dirname, 'bans.json') }).then(() => {
+  const fb = formbar.loadConfig(path.join(__dirname, 'formbar.json'));
+  startServer(port, { bans: path.join(__dirname, 'bans.json'), accounts: path.join(__dirname, 'accounts.json'), formbar: fb }).then(() => {
     const ips = lanAddresses();
     console.log(`
   NOODLE RIOT server is running. Anyone who connects can open a lobby.
@@ -654,6 +786,7 @@ if (require.main === module) {
 
   Leave this window open while you play. Ctrl+C stops the server.
   ${NR.OWNER_HASH ? 'The owner of the game (whoever has its owner key) is admin here.' : 'No owner key yet: run  node admin-setup.js  to make yours.'}
+  Formbar: players log in at ${fb.clientUrl}. ${fb.ownerId ? `Digipogs for coins go to Formbar user ${fb.ownerId}.` : 'Buying coins is off until ownerId is set in formbar.json.'}
 `);
   }).catch((e) => {
     console.error(e.code === 'EADDRINUSE' ? `\n  Port ${port} is already in use. Is the host already running?\n  Otherwise pick another port: node server.js ${port + 1}\n` : e);

@@ -11,7 +11,7 @@
   // [field, decimal places]; null means "send as is"
   const SHAPES = {
     f: [['id', null], ['x', 1], ['y', 1], ['a', 2], ['vx', 1], ['vy', 1], ['hp', 0], ['st', 0], ['aim', 2], ['fc', 0], ['w', null], ['am', 0],
-      ['ak', null], ['at', 0], ['aa', 2], ['g', 0], ['gx', 1], ['lv', 0], ['inv', 0], ['fu', 0], ['cb', 0], ['kk', 0], ['wl', 0], ['rs', 0], ['sh', 0], ['bp', 0]],
+      ['ak', null], ['at', 0], ['aa', 2], ['g', 0], ['gx', 1], ['lv', 0], ['inv', 0], ['fu', 0], ['cb', 0], ['kk', 0], ['wl', 0], ['rs', 0], ['sh', 0], ['bp', 0], ['pw', 0]],
     i: [['id', null], ['k', null], ['x', 1], ['y', 1], ['a', 2], ['c', 0], ['fu', 0], ['e', 0], ['n', 0]],
     p: [['id', null], ['k', null], ['x', 1], ['y', 1], ['a', 2]],
     b: [['id', null], ['k', null], ['x', 1], ['y', 1], ['vx', 1], ['vy', 1], ['m', 0]]
@@ -19,7 +19,7 @@
   const POW = [1, 10, 100, 1000];
 
   NR.packSnap = (s) => {
-    const out = { k: s.tick, o: s.over, w: s.win, pl: s.pl };
+    const out = { k: s.tick, o: s.over, w: s.win, pl: s.pl, wv: s.wv };
     for (const key in SHAPES) {
       out[key] = s[key].map((e) => SHAPES[key].map(([name, dp]) => (dp === null ? e[name] : Math.round(e[name] * POW[dp]) / POW[dp])));
     }
@@ -27,7 +27,7 @@
   };
 
   NR.unpackSnap = (d) => {
-    const s = { tick: d.k, over: d.o, win: d.w, pl: d.pl };
+    const s = { tick: d.k, over: d.o, win: d.w, pl: d.pl, wv: d.wv || 0 };
     for (const key in SHAPES) {
       s[key] = d[key].map((arr) => {
         const e = {};
@@ -42,7 +42,7 @@
   NR.lerpSnap = (a, b, t) => {
     if (a === b || t <= 0) return a;
     if (t >= 1) return b;
-    const out = { tick: NR.lerp(a.tick, b.tick, t), over: b.over, win: b.win, pl: b.pl };
+    const out = { tick: NR.lerp(a.tick, b.tick, t), over: b.over, win: b.win, pl: b.pl, wv: b.wv };
     for (const key in SHAPES) {
       const old = new Map(a[key].map((e) => [e.id, e]));
       out[key] = [];
