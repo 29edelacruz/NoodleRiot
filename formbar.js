@@ -10,14 +10,25 @@
  *                nothing back (POST /api/v1/exchanges). Formbar answers 200 once it
  *                is done; the exchange is then read back to make sure.
  *
- * The settings are in formbar.json next to server.js.
+ * The settings are in .env next to server.js (see .env.example), which wins, and in
+ * formbar.json. FORMBAR_SERVER picks which Formbar logs people in and takes payment:
+ *   formbeta   log in at formbeta.yorktechapps.com, API at formbarapi.yorktechapps.com
+ *   formbar    log in and API at formbar.yorktechapps.com (not checked: it was down
+ *              when this was written; FORMBAR_API_URL sets the API if it differs)
+ * A player's Formbar user id belongs to one server, so pick one and keep it.
  */
 'use strict';
 const fs = require('fs');
 
+const SERVERS = {
+  formbeta: { clientUrl: 'https://formbeta.yorktechapps.com', apiUrl: 'https://formbarapi.yorktechapps.com' },
+  formbar: { clientUrl: 'https://formbar.yorktechapps.com', apiUrl: 'https://formbar.yorktechapps.com' }
+};
+
 const DEFAULTS = {
-  clientUrl: 'https://formbeta.yorktechapps.com',  // where people log in
-  apiUrl: 'https://formbarapi.yorktechapps.com',    // Formbar's API
+  server: 'formbeta',                               // which of SERVERS
+  clientUrl: SERVERS.formbeta.clientUrl,            // where people log in
+  apiUrl: SERVERS.formbeta.apiUrl,                  // Formbar's API
   ownerId: null,                                    // the Formbar user who is paid; no buying until it is set
   coinsPerDigipog: 10,
   packs: [10, 25, 50, 100],                         // digipogs per purchase on offer
@@ -26,11 +37,29 @@ const DEFAULTS = {
   freePlayers: []                                   // Formbar user ids who play without paying
 };
 
-/** formbar.json, checked, with defaults for anything missing or wrong. */
-function loadConfig(file) {
+/** formbar.json, with the .env settings (already in `env`) over it, checked, with defaults for anything missing or wrong. */
+function loadConfig(file, env = process.env) {
   let c = {};
   try { c = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') console.error(`  Could not read ${file}:`, e.message); }
-  return cleanConfig(c);
+  const e = fromEnv(env);
+  if (e.server) { if (!e.clientUrl) delete c.clientUrl; if (!e.apiUrl) delete c.apiUrl; } // the server's own addresses
+  return cleanConfig({ ...c, ...e });
+}
+
+/** The Formbar settings in environment variables (.env), named as in formbar.json. */
+function fromEnv(env = process.env) {
+  const out = {}, has = (k) => typeof env[k] === 'string' && env[k].trim() !== '';
+  const list = (k) => env[k].split(/[\s,]+/).filter(Boolean);
+  if (has('FORMBAR_SERVER')) out.server = env.FORMBAR_SERVER.trim().toLowerCase();
+  if (has('FORMBAR_CLIENT_URL')) out.clientUrl = env.FORMBAR_CLIENT_URL;
+  if (has('FORMBAR_API_URL')) out.apiUrl = env.FORMBAR_API_URL;
+  if (has('OWNER_ID')) out.ownerId = env.OWNER_ID;
+  if (has('ENTRY_FEE')) out.entryFee = env.ENTRY_FEE;
+  if (has('ENTRY_HOURS')) out.entryHours = env.ENTRY_HOURS;
+  if (has('FREE_PLAYERS')) out.freePlayers = list('FREE_PLAYERS');
+  if (has('COINS_PER_DIGIPOG')) out.coinsPerDigipog = env.COINS_PER_DIGIPOG;
+  if (has('COIN_PACKS')) out.packs = list('COIN_PACKS');
+  return out;
 }
 
 function cleanConfig(c = {}) {
@@ -39,8 +68,10 @@ function cleanConfig(c = {}) {
   const fee = c.entryFee === undefined ? DEFAULTS.entryFee : Number(c.entryFee);
   const hours = c.entryHours === undefined ? DEFAULTS.entryHours : Number(c.entryHours);
   const packs = (Array.isArray(c.packs) ? c.packs : DEFAULTS.packs).map(Number).filter((n) => Number.isInteger(n) && n > 0 && n <= 100000);
+  const server = typeof c.server === 'string' && SERVERS[c.server.trim().toLowerCase()] ? c.server.trim().toLowerCase() : DEFAULTS.server;
+  if (c.server !== undefined && server !== String(c.server).trim().toLowerCase()) console.error(`  Unknown Formbar server "${c.server}": using ${server}. Pick one of: ${Object.keys(SERVERS).join(', ')}.`);
   return {
-    clientUrl: url(c.clientUrl, DEFAULTS.clientUrl), apiUrl: url(c.apiUrl, DEFAULTS.apiUrl),
+    server, clientUrl: url(c.clientUrl, SERVERS[server].clientUrl), apiUrl: url(c.apiUrl, SERVERS[server].apiUrl),
     ownerId: Number.isInteger(id) && id > 0 ? id : null,
     coinsPerDigipog: Number.isFinite(rate) && rate > 0 && rate <= 10000 ? rate : DEFAULTS.coinsPerDigipog,
     packs: [...new Set(packs)].sort((a, b) => a - b).slice(0, 8),
@@ -126,4 +157,4 @@ async function pay(cfg, token, fromId, digipogs, pin, reason) {
   return { exchangeId: String(exchangeId) };
 }
 
-module.exports = { DEFAULTS, loadConfig, cleanConfig, FormbarError, whoIs, pay, tokenExpiry };
+module.exports = { DEFAULTS, SERVERS, loadConfig, fromEnv, cleanConfig, FormbarError, whoIs, pay, tokenExpiry };

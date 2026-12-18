@@ -55,6 +55,7 @@ const NR = require('./load-shared.js');
 const { isBadName } = require('./moderation.js');
 const { Accounts } = require('./accounts.js');
 const formbar = require('./formbar.js');
+const { loadEnv } = require('./env.js');
 
 const { C } = NR;
 const ROOT = path.join(__dirname, 'public');
@@ -72,13 +73,16 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 const isLocal = (addr) => /^(::1|127\.|::ffff:127\.)/.test(addr || '');
 
 /**
- * Where a request really comes from. A tunnel (ngrok, cloudflared) runs on this PC
- * and passes everyone on from 127.0.0.1, saying who they are in a header; only
- * trust that header from this PC itself.
+ * Where a request really comes from. A tunnel (ngrok, cloudflared) or a web server in
+ * front of this one (nginx, Caddy, Apache on a Linux server) runs on this machine and
+ * passes everyone on from 127.0.0.1, saying who they are in a header; only trust that
+ * header from this machine itself. Without one of these headers, a request from
+ * 127.0.0.1 counts as the server's own PC: it plays free and can close lobbies.
  */
 function origin(req) {
-  const remote = req.socket.remoteAddress || '';
-  const fwd = isLocal(remote) && (req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for']);
+  const remote = req.socket.remoteAddress || '', h = req.headers;
+  const std = /(?:^|[;,\s])for="?\[?([^\]",;]+)/i.exec(h.forwarded || ''); // RFC 7239: Forwarded: for=1.2.3.4
+  const fwd = isLocal(remote) && (h['cf-connecting-ip'] || h['x-real-ip'] || h['x-forwarded-for'] || (std && std[1]) || (h.forwarded && 'unknown'));
   const ip = (fwd ? String(fwd).split(',')[0].trim() : remote).replace(/^::ffff:/, '');
   return { ip, here: isLocal(remote) && !fwd }; // here: on the server's own PC
 }
@@ -794,11 +798,12 @@ function startServer(port, o = {}) {
 }
 
 if (require.main === module) {
-  const port = Number(process.argv[2] || process.env.PORT || 3000);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) { console.error('Usage: node server.js [port]'); process.exit(1); }
   // Settings and saved files sit next to server.js; the obfuscated copy in dist/ (build.js)
   // uses the project's own, one folder up, so coins and bans carry over.
   const home = fs.existsSync(path.join(__dirname, '.obfuscated')) ? path.dirname(__dirname) : __dirname;
+  const fromEnv = loadEnv(path.join(home, '.env')); // settings (see .env.example); the real environment wins
+  const port = Number(process.argv[2] || process.env.PORT || 3000);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) { console.error('Usage: node server.js [port]   (or PORT in .env)'); process.exit(1); }
   const fb = formbar.loadConfig(path.join(home, 'formbar.json'));
   startServer(port, { bans: path.join(home, 'bans.json'), accounts: path.join(home, 'accounts.json'), formbar: fb }).then(() => {
     const ips = lanAddresses();
@@ -812,7 +817,9 @@ if (require.main === module) {
 
   Leave this window open while you play. Ctrl+C stops the server.
   ${NR.OWNER_HASH ? 'The owner of the game (whoever has its owner key) is admin here.' : 'No owner key yet: run  node admin-setup.js  to make yours.'}
-  Formbar: players log in at ${fb.clientUrl}. ${fb.ownerId ? `Digipogs go to Formbar user ${fb.ownerId}.` : 'Paying is off until ownerId is set in formbar.json.'}
+  Settings: ${fromEnv.length ? `.env (${fromEnv.length} set)` : 'no .env file (copy .env.example to .env)'}, then formbar.json.
+  Formbar: ${fb.server}. Players log in at ${fb.clientUrl}, API ${fb.apiUrl}.
+           ${fb.ownerId ? `Digipogs go to Formbar user ${fb.ownerId}.` : 'Paying is off until OWNER_ID is set in .env.'}${fb.freePlayers.length ? ` Free to play: ${fb.freePlayers.join(', ')}.` : ''}
   Entry: ${fb.entryFee ? `${fb.entryFee} digipogs to play${fb.entryHours ? `, every ${fb.entryHours} hours` : ', once'}.${fb.ownerId ? '' : ' Until ownerId is set, only this PC can play.'}` : 'free (entryFee is 0).'} This PC always plays free.
 `);
   }).catch((e) => {

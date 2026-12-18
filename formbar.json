@@ -1,6 +1,5 @@
 {
-  "clientUrl": "https://formbeta.yorktechapps.com",
-  "apiUrl": "https://formbarapi.yorktechapps.com",
+  "server": "formbeta",
   "ownerId": 142,
   "coinsPerDigipog": 10,
   "packs": [10, 25, 50, 100],

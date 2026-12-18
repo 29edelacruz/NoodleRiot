@@ -130,6 +130,30 @@ test('formbar.json is checked, and anything wrong falls back to the defaults', (
   assert.deepEqual(formbar.cleanConfig({}).freePlayers, []);
 });
 
+test('.env: read line by line; the real environment wins; it picks the Formbar server', () => {
+  const { parseEnv, loadEnv } = require('../env.js');
+  assert.deepEqual(parseEnv('# hi\nPORT=4000\n\nexport A = "x # y"\nB=\'z\'  \nC=1 # note\nnot a line\r\nD=\n'),
+    { PORT: '4000', A: 'x # y', B: 'z', C: '1', D: '' });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nr-env-')), file = path.join(dir, '.env');
+  fs.writeFileSync(file, 'PORT=4000\nOWNER_ID=142\n');
+  const env = { PORT: '5000' };
+  assert.deepEqual(loadEnv(file, env), ['OWNER_ID']);
+  assert.deepEqual(env, { PORT: '5000', OWNER_ID: '142' }, 'PORT was already set: kept');
+  assert.deepEqual(loadEnv(path.join(dir, 'none'), {}), [], 'no .env: nothing, no error');
+
+  const json = path.join(dir, 'formbar.json');
+  fs.writeFileSync(json, JSON.stringify({ server: 'formbeta', ownerId: 7, entryFee: 5, freePlayers: [1] }));
+  const beta = formbar.loadConfig(json, {});
+  assert.deepEqual([beta.server, beta.clientUrl, beta.apiUrl, beta.ownerId], ['formbeta', 'https://formbeta.yorktechapps.com', 'https://formbarapi.yorktechapps.com', 7]);
+  const prod = formbar.loadConfig(json, { FORMBAR_SERVER: 'Formbar', OWNER_ID: '142', ENTRY_FEE: '10', FREE_PLAYERS: '142, 100,130', COIN_PACKS: '5 20' });
+  assert.deepEqual([prod.server, prod.clientUrl, prod.apiUrl], ['formbar', 'https://formbar.yorktechapps.com', 'https://formbar.yorktechapps.com']);
+  assert.deepEqual([prod.ownerId, prod.entryFee, prod.freePlayers, prod.packs], [142, 10, [142, 100, 130], [5, 20]], '.env wins over formbar.json');
+  assert.equal(formbar.loadConfig(json, { FORMBAR_SERVER: 'formbar', FORMBAR_API_URL: 'https://api.example/' }).apiUrl, 'https://api.example');
+  fs.writeFileSync(json, JSON.stringify({ clientUrl: 'https://old.example', apiUrl: 'https://oldapi.example' }));
+  assert.equal(formbar.loadConfig(json, { FORMBAR_SERVER: 'formbeta' }).clientUrl, 'https://formbeta.yorktechapps.com', 'picking a server in .env replaces addresses from formbar.json');
+  assert.equal(formbar.loadConfig(json, { ENTRY_FEE: '' }).entryFee, 10, 'an empty setting is left out');
+});
+
 // ------------------------------------------------------------- pay to play
 
 test('pay to play: the game, its scripts and online play only after paying 10 digipogs', { timeout: 20000 }, async () => {

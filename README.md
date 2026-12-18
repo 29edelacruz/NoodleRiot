@@ -100,6 +100,48 @@ One PC runs a small Node.js server that serves the game page and runs every matc
 
 Leave the server window open while anyone plays. The person at that PC does not have to play or be in a lobby.
 
+### On a Linux server
+The same steps work on Linux (any distro with **Node.js 18 or newer**; `node --version` to check):
+```
+git clone https://github.com/29edelacruz/NoodleRiot.git && cd NoodleRiot
+./start-host.sh            # installs, builds the obfuscated copy, serves on port 3000
+./start-host.sh 8080       # or another port (PORT=8080 works too)
+```
+Logging in with Formbar needs nothing extra: Formbar sends each player's browser back to the address they opened the game at. Put your settings in `.env` before starting (`cp .env.example .env`; see the table under *Formbar login* below).
+
+To keep it running after you log out and start it with the machine, use a systemd service, e.g. `/etc/systemd/system/noodle-riot.service` (change the user and folder):
+```ini
+[Unit]
+Description=Noodle Riot
+After=network-online.target
+
+[Service]
+User=noodle
+WorkingDirectory=/home/noodle/NoodleRiot
+ExecStartPre=/usr/bin/node build.js
+ExecStart=/usr/bin/node dist/server.js 3000
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+Then `npm install` once in that folder, and `sudo systemctl enable --now noodle-riot`. Logs: `journalctl -u noodle-riot -f`.
+
+**Behind nginx (for https and a normal address).** Players then reach the game at e.g. `https://riot.example.com`. The proxy **must** say who each player is: without it, every player looks like the server's own PC, which plays free and can close lobbies. The server reads `X-Real-IP`, `X-Forwarded-For` or `Forwarded`:
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;       # the game's WebSocket (/play)
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;                  # so Formbar sends players back to the right address
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;   # https: the login cookie is then sent over https only
+}
+```
+Caddy (`reverse_proxy 127.0.0.1:3000`) sends these by itself. Open the firewall for 80/443 (or the game's port if there is no proxy), e.g. `sudo ufw allow 3000/tcp`.
+
 ### Friends: connect
 - **Same Wi-Fi / LAN**: open `http://192.168.1.20:3000` (the server PC's address) in a browser, or choose **Join online** and type it.
 - **Over the internet**: the owner of the server PC forwards **TCP port 3000** on their router to it (look for "port forwarding" in the router's settings; the PC's LAN address is the one the game shows) and shares their **public IP** (search "what is my IP" on that PC). Friends join `PUBLIC-IP:3000`.
@@ -115,14 +157,14 @@ Whoever plays on the server PC itself (through `localhost`) can also **Close** a
 **Leaving by mistake.** Whoever leaves a lobby, closes or reloads the page, or loses their connection keeps their place for **30 seconds**. Their fighter waits for them, shown as *Away* on the lobby screen. Coming back in time (reloading the page, the game reconnecting by itself, or **Go back** in the lobby list) gives them the same fighter, mid-match included. After 30 seconds a bot finishes their fight and the slot frees up. Nobody is kept waiting for when the host removed them, the owner disconnected them, or they were banned.
 
 ### Obfuscated code
-What the host serves is an obfuscated copy of the game, made by `build.js` into `dist/` (not in git): every script, the server's, the page's and the Matter.js physics library alike, is run through [javascript-obfuscator](https://github.com/javascript-obfuscator/javascript-obfuscator): every name renamed, every string encoded, and the control flow scrambled (except in the physics, which runs 60 times a second and would slow down several times over). Matter.js keeps its licence line, as its MIT licence asks. The HTML and CSS lose their comments and spacing. The readable source stays in this folder; change it, then build again (`npm run build`, or just restart with `start-host`). `dist/server.js` reads `formbar.json` and keeps `accounts.json` and `bans.json` in this folder, so nothing is lost between builds.
+What the host serves is an obfuscated copy of the game, made by `build.js` into `dist/` (not in git): every script, the server's, the page's and the Matter.js physics library alike, is run through [javascript-obfuscator](https://github.com/javascript-obfuscator/javascript-obfuscator): every name renamed, every string encoded, and the control flow scrambled (except in the physics, which runs 60 times a second and would slow down several times over). Matter.js keeps its licence line, as its MIT licence asks. The HTML and CSS lose their comments and spacing. The readable source stays in this folder; change it, then build again (`npm run build`, or just restart with `start-host`). `dist/server.js` reads `.env` and `formbar.json` and keeps `accounts.json` and `bans.json` in this folder, so nothing is lost between builds.
 
 Obfuscation makes the code hard to read, not impossible; what makes people pay is that the server checks every payment itself (below).
 
 ### Pay to play: 10 digipogs
-Playing on a server costs **10 digipogs**. Until someone has logged in with Formbar and paid, the server shows them a pay page in place of the game, will not send them the game's scripts, and will not let them connect to play. They log in, type their digipog PIN, and the digipogs go to the game's owner (a Formbar exchange, like buying coins below). Paying once lets them play for good, unless `entryHours` says otherwise. Whoever plays on the server PC itself (through `localhost`) never pays. Nor do the Formbar users listed in `freePlayers`, once they log in.
+Playing on a server costs **10 digipogs**. Until someone has logged in with Formbar and paid, the server shows them a pay page in place of the game, will not send them the game's scripts, and will not let them connect to play. They log in, type their digipog PIN, and the digipogs go to the game's owner (a Formbar exchange, like buying coins below). Paying once lets them play for good, unless `ENTRY_HOURS` says otherwise. Whoever plays on the server PC itself (through `localhost`) never pays. Nor do the Formbar users listed in `FREE_PLAYERS`, once they log in.
 
-This needs `ownerId` set in `formbar.json` (below); until it is, nobody but the server PC can play. A copy of the game opened from its files (`public/index.html`) is not served by anyone, so nothing can charge for it: hand out the server's address, not the files.
+This needs `OWNER_ID` set in `.env` or `formbar.json` (below); until it is, nobody but the server PC can play. A copy of the game opened from its files (`public/index.html`) is not served by anyone, so nothing can charge for it: hand out the server's address, not the files.
 
 ### Formbar login, coins and the shop
 Players **log in with Formbar** to pay to play (above), and to keep coins (main menu → **Shop**).
@@ -131,17 +173,21 @@ Players **log in with Formbar** to pay to play (above), and to keep coins (main 
 - **Buying coins with digipogs**: pick an amount, type your digipog PIN, **Buy**. The digipogs go to the game's owner on Formbar (a Formbar *exchange* in the player's name; Formbar may take its tax) and the coins arrive straight away. Completed payments cannot be refunded.
 - **The shop** is empty for now. To sell something, add a row to `NR.SHOP` in `public/shared/shop.js`; the server takes the coins and remembers who bought what.
 
-Setting it up, in `formbar.json` next to `server.js` (restart the server after changing it):
+Setting it up: copy **`.env.example`** to **`.env`** next to `server.js` and change what you need (restart the server after changing it). `.env` is not in git, so each machine has its own. Anything not in `.env` comes from `formbar.json` (in git, so a fresh copy still pays the right account), then from the defaults.
 
-| Setting | What it is |
-|---|---|
-| `ownerId` | **Your** Formbar user id: the account digipogs are paid to. Until it is set, paying (to play, or for coins) is switched off, and only the server PC can play. |
-| `entryFee` | Digipogs to play (10). `0` makes playing free. |
-| `entryHours` | How long one entry lasts, in hours. `0` (the default): pay once, play for good. |
-| `freePlayers` | Formbar user ids who play free once logged in (142, 100 and 130). |
-| `coinsPerDigipog` | Coins for each digipog (10). |
-| `packs` | The digipog amounts on offer (10, 25, 50, 100). |
-| `clientUrl`, `apiUrl` | Where Formbar is: `formbeta.yorktechapps.com` for logging in, `formbarapi.yorktechapps.com` for its API. |
+| `.env` | `formbar.json` | What it is |
+|---|---|---|
+| `PORT` | | The port the game is served on (3000). |
+| `FORMBAR_SERVER` | `server` | Which Formbar logs players in and takes payment: `formbeta` (log in at `formbeta.yorktechapps.com`, API at `formbarapi.yorktechapps.com`; the default) or `formbar` (both at `formbar.yorktechapps.com`). A Formbar user id belongs to one server, so the ids below must be ids there. |
+| `FORMBAR_CLIENT_URL`, `FORMBAR_API_URL` | `clientUrl`, `apiUrl` | Only if that server's addresses change. |
+| `OWNER_ID` | `ownerId` | **Your** Formbar user id (142): the account digipogs are paid to. Until it is set, paying (to play, or for coins) is switched off, and only the server PC can play. |
+| `ENTRY_FEE` | `entryFee` | Digipogs to play (10). `0` makes playing free. |
+| `ENTRY_HOURS` | `entryHours` | How long one entry lasts, in hours. `0` (the default): pay once, play for good. |
+| `FREE_PLAYERS` | `freePlayers` | Formbar user ids who play free once logged in (142, 100, 130). |
+| `COINS_PER_DIGIPOG` | `coinsPerDigipog` | Coins for each digipog (10). |
+| `COIN_PACKS` | `packs` | The digipog amounts on offer (10, 25, 50, 100). |
+
+Settings in the real environment win over `.env`, e.g. `PORT=8080 ./start-host.sh`. The server prints which Formbar it uses when it starts.
 
 How it works: **Log in** sends the browser to Formbar, which sends it back to this server's `/login` with a token. The server asks Formbar whose token it is, and gives the browser its own login cookie (only a hash of it is stored). Coins and logins are kept in `accounts.json` next to `server.js` (not in git). Formbar's token is only kept in memory, so after a restart players log in again before they can buy. The digipog PIN is passed to Formbar once and never stored; still, over plain `http` it crosses the network as typed, so players should only buy on a server they trust.
 
@@ -190,7 +236,9 @@ load-shared.js       loads the shared game code into Node
 moderation.js        spotting inappropriate names
 accounts.js          Formbar logins, coins and the shop, on the server
 formbar.js           talking to Formbar: whose login a token is, and paying in digipogs
-formbar.json         Formbar settings: who digipogs are paid to, the entry fee, coins per digipog
+.env.example         server settings to copy to .env: port, which Formbar, owner, entry fee, free players
+env.js               reads .env
+formbar.json         the same Formbar settings, kept in git; .env wins over it
 build.js             makes the obfuscated copy in dist/, which is what the host serves
 admin-setup.js       makes the owner's key
 public/

@@ -10,7 +10,7 @@
  * The readable source stays where it is: change that, then build again.
  *
  * dist/ holds code only. Its server.js finds the marker file .obfuscated and so reads
- * formbar.json and keeps accounts.json and bans.json in the project folder, one up.
+ * .env and formbar.json and keeps accounts.json and bans.json in the project folder, one up.
  */
 'use strict';
 const fs = require('fs');
@@ -19,7 +19,7 @@ const JavaScriptObfuscator = require('javascript-obfuscator');
 
 const ROOT = __dirname;
 const OUT = path.resolve(ROOT, process.argv[2] || 'dist');
-const SERVER_FILES = ['server.js', 'accounts.js', 'formbar.js', 'moderation.js', 'load-shared.js'];
+const SERVER_FILES = ['server.js', 'accounts.js', 'formbar.js', 'env.js', 'moderation.js', 'load-shared.js'];
 const AS_IS = [/\.woff2$/, /\.txt$/];
 // The physics engine and the fight itself run 60 times a second for every match: there,
 // names are renamed and strings encoded, but the flow is left alone, which would slow it many times over.

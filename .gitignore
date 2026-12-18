@@ -7,3 +7,5 @@ accounts.json
 accounts.json.tmp
 # The obfuscated copy (build.js); rebuilt each time the host starts
 dist/
+# Server settings for this machine (copy .env.example to make it)
+.env
