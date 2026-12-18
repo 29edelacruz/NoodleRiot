@@ -19,6 +19,13 @@
       this.acc = 0; this.hurt = {};
       this.resize();
       addEventListener('resize', () => this.resize());
+      // Browsers may throw away what a canvas holds (graphics driver restarts, a page brought
+      // back after a refresh or from the background). The stage is painted only once, so it
+      // would stay blank: paint it again whenever that may have happened.
+      const repaint = () => this.backdrops.clear();
+      canvas.addEventListener('contextrestored', repaint);
+      addEventListener('pageshow', repaint);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) repaint(); });
     }
 
     resize() {
@@ -33,6 +40,7 @@
     backdrop(id) {
       const arena = NR.ARENAS[NR.theme.arena], key = id + arena.name;
       let b = this.backdrops.get(key);
+      if (b && b.g.isContextLost && b.g.isContextLost()) { this.backdrops.delete(key); b = null; }
       if (!b) {
         // Large enough to cover any window shape at full zoom-out.
         const scale = Math.min(1.6, this.fit * this.dpr * 1.12);
@@ -44,7 +52,9 @@
         art.stageBackdrop(g, id);
         // The theme's arena mood: copy the finished painting onto itself through a filter.
         if (arena.filter !== 'none') { g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.filter = arena.filter; g.drawImage(c, 0, 0); g.filter = 'none'; }
-        b = { c, x: -mx, y: -my, w: C.W + mx * 2, h: C.H + my * 2 };
+        c.addEventListener('contextlost', () => this.backdrops.delete(key));
+        c.addEventListener('contextrestored', () => this.backdrops.delete(key));
+        b = { c, g, x: -mx, y: -my, w: C.W + mx * 2, h: C.H + my * 2 };
         if (this.backdrops.size > 2) this.backdrops.clear();
         this.backdrops.set(key, b);
       }
@@ -70,6 +80,11 @@
      * @param {object} o     { dt (ms), hud, me (own fighter id online), shift (px, menu layout), frozen }
      */
     draw(snap, info, o) {
+      // The window's size can be wrong, or zero, while a page is still loading.
+      if (innerWidth !== this.vw || innerHeight !== this.vh) this.resize();
+      if (!this.vw || !this.vh) return;
+      if (this.unfinished) this.resize(); // an error stopped the last frame half way: start from a clean canvas
+      this.unfinished = true;
       const g = this.g, stage = NR.STAGES[info.stage], tick = snap.tick;
       for (const f of snap.f) f.skin = NR.skinOf(info.roster.find((r) => r.id === f.id) || info.roster[0]);
       const planks = stage.planks.map((def, i) => ({ def, w: def.w, shake: Math.max(0, snap.pl[i]), gone: snap.pl[i] < 0, ...NR.plankAt(def, tick) }));
@@ -119,6 +134,7 @@
       g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       if (o.hud) { this.hud(g, snap, info); this.banner(g, snap, info); }
       this.sounds(tick, o, stage);
+      this.unfinished = false;
     }
 
     /** Gently frame whoever is still fighting. */

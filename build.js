@@ -9,12 +9,17 @@
  * and CSS lose their comments and spacing. Fonts and licence texts are copied as they are.
  * The readable source stays where it is: change that, then build again.
  *
+ * The page's scripts are joined into one, public/game.js, in the order index.html lists
+ * them: one file either arrives or does not, where one of thirty missing left half a game.
+ * It and style.css are asked for by version, so browsers keep them until the next build.
+ *
  * dist/ holds code only. Its server.js finds the marker file .obfuscated and so reads
  * .env and formbar.json and keeps accounts.json and bans.json in the project folder, one up.
  */
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const JavaScriptObfuscator = require('javascript-obfuscator');
 
 const ROOT = __dirname;
@@ -77,9 +82,13 @@ function build() {
   const files = [...SERVER_FILES, ...walk('public')];
   let n = 0, before = 0, after = 0;
   const t0 = Date.now();
+  const obfuscate = (src, opts, target) => JavaScriptObfuscator.obfuscate(src, { ...opts, target, identifiersPrefix: `n${(n++).toString(36)}` }).getObfuscatedCode();
+  const version = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 12);
+  const write = (rel, code) => { after += code.length; fs.writeFileSync(path.join(OUT, rel), code); };
+  const made = {}; // what each script and style sheet of the page became, by its address
   for (const rel of files) {
     const from = path.join(ROOT, rel), to = path.join(OUT, rel);
-    fs.mkdirSync(path.dirname(to), { recursive: true });
+    if (!rel.startsWith(path.join('public', 'client'))) fs.mkdirSync(path.dirname(to), { recursive: true });
     if (AS_IS.some((re) => re.test(rel))) { fs.copyFileSync(from, to); continue; }
     const src = fs.readFileSync(from, 'utf8');
     let code = src;
@@ -87,17 +96,27 @@ function build() {
     if (ext === '.js') {
       // A prefix per file, so the helpers the obfuscator adds never clash on the page.
       const opts = HOT.some((re) => re.test(rel)) ? LIGHT : OPTIONS;
-      code = JavaScriptObfuscator.obfuscate(src, { ...opts, target: rel.startsWith('public') ? 'browser' : 'node', identifiersPrefix: `n${(n++).toString(36)}` }).getObfuscatedCode();
+      code = obfuscate(src, opts, rel.startsWith('public') ? 'browser' : 'node');
       const notice = /^\/\*![\s\S]*?\*\//.exec(src); // a library's licence notice stays
       if (notice) code = notice[0] + '\n' + code;
     } else if (ext === '.html') {
-      code = src.replace(/<!--[\s\S]*?-->/g, '').replace(/>\s+</g, '><').replace(/\s{2,}/g, ' ').trim();
+      code = src.replace(/<!--[\s\S]*?-->/g, '').replace(/<script>([\s\S]*?)<\/script>/g, (m, js) => `<script>${obfuscate(js, OPTIONS, 'browser')}</script>`)
+        .replace(/>\s+</g, '><').trim();
     } else if (ext === '.css') {
       code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ').replace(/\s*([{};,>])\s*/g, '$1').replace(/:\s+/g, ':').trim();
     }
-    before += src.length; after += code.length;
-    fs.writeFileSync(to, code);
+    before += src.length;
+    const url = path.relative('public', rel).split(path.sep).join('/');
+    if (rel.startsWith('public')) made[url] = code;
+    if (!url.startsWith('client/')) write(rel, code); // client/ is only for the page, so only in game.js
   }
+  // One script for the page, in the order index.html has them.
+  const tags = /<script src="([^"]+)"><\/script>/g, list = [...made['index.html'].matchAll(tags)].map((m) => m[1]);
+  const game = list.map((u) => { if (!made[u]) throw new Error(`index.html asks for ${u}, which is not there`); return made[u]; }).join('\n;\n');
+  write('public/game.js', game);
+  let first = true;
+  write('public/index.html', made['index.html'].replace(tags, () => { const t = first ? `<script src="game.js?v=${version(game)}"></script>` : ''; first = false; return t; })
+    .replace('href="style.css"', `href="style.css?v=${version(made['style.css'])}"`));
   fs.writeFileSync(path.join(OUT, '.obfuscated'), 'Built by build.js. Settings and saved files are in the folder above.\n');
   console.log(`  Obfuscated ${n} scripts into ${path.relative(ROOT, OUT) || OUT} in ${((Date.now() - t0) / 1000).toFixed(1)} s (${Math.round(before / 1024)} KB -> ${Math.round(after / 1024)} KB).`);
 }

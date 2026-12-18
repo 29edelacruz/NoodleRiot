@@ -19,8 +19,10 @@
   NR.settings.deadzone = NR.clamp(Number(NR.settings.deadzone) || 0.2, 0.05, 0.6);
   if (!Object.hasOwn(NR.touch.MODES, NR.settings.touch)) NR.settings.touch = 'auto';
   NR.settings.touchSize = NR.clamp(Number(NR.settings.touchSize) || 1, 0.7, 1.5);
-  /** Is this browser the game's owner's? (See shared/owner.js.) */
-  NR.isOwner = () => NR.isOwnerKey(NR.settings.ownerKey);
+  /** Does this browser have the owner's key? (See shared/owner.js.) */
+  NR.hasOwnerKey = () => NR.isOwnerKey(NR.settings.ownerKey);
+  /** Is this the game's owner, by key, or logged in with Formbar as one of the server's admins? */
+  NR.isOwner = () => NR.hasOwnerKey() || !!(NR.app && NR.app.account && NR.app.account.admin);
 
   /** A random id for this browser, so a ban sticks to it as well as to its address. */
   NR.clientId = (() => {
@@ -134,8 +136,17 @@
     ui.show('lobby');
   };
 
+  /** Open the admin panel from the main menu, connecting to the server this page came from. */
+  app.openAdmin = () => {
+    if (!app.conn && app.servedBy) {
+      app.connect(location.origin, NR.settings.name || (app.account ? app.account.name.slice(0, 14) : ''));
+      app.forAdmin = true;
+    }
+    ui.show('admin', { from: 'main' });
+  };
+
   /** The owner typed their key in while connected: tell the server. */
-  app.signIn = () => { if (app.conn && !app.admin && NR.isOwner()) app.conn.send({ t: 'owner', key: NR.settings.ownerKey }); };
+  app.signIn = () => { if (app.conn && !app.admin && NR.hasOwnerKey()) app.conn.send({ t: 'owner', key: NR.settings.ownerKey }); };
 
   app.pause = () => {
     if (app.mode === 'menu' || ui.current) return;
@@ -199,7 +210,7 @@
       const d = await r.json();
       app.account = d.account; app.offer = d.offer;
     } catch (e) { return; }
-    if (ui.current === 'main' || ui.current === 'shop') ui.refresh();
+    if (ui.current === 'main' || ui.current === 'shop' || (ui.current === 'join' && NR.isOwner())) ui.refresh();
   };
 
   async function post(path, body) {
@@ -213,6 +224,14 @@
 
   /** Pay `digipogs` with the player's own digipog PIN, for coins. */
   app.buyCoins = (digipogs, pin) => post('/api/buy-coins', { digipogs, pin });
+  /** Pay for `count` online matches at the price shown: p = { fee, hours, per }. */
+  app.payMatches = (p, count, pin) => post('/api/pay-entry', { fee: p.fee, hours: p.hours, per: p.per, count, pin });
+  /** Done paying: back to the lobby, or to the match being watched. */
+  app.closePay = () => {
+    if (app.mode === 'online' && app.lobby && app.lobby.playing) { ui.hide(); setPlaying(true); }
+    else if (app.inLobby) app.toLobby();
+    else ui.show(app.conn ? 'rooms' : 'main');
+  };
   app.buyItem = (item) => post('/api/shop/buy', { item });
 
   // ---- coming back to a lobby
@@ -246,10 +265,10 @@
     NR.settings.name = (name || '').trim(); NR.saveSettings();
     clearTimeout(app.retry); app.retry = null;
     if (app.conn) app.conn.close();
-    app.address = address; app.held = null;
+    app.address = address; app.held = null; app.forAdmin = false;
     let late = !!again; // say so if the place was not kept
     app.lobby = null; app.inLobby = false; app.rooms = []; app.creating = !!create;
-    app.shareText = ''; app.admin = false; app.adminData = null; app.serverHash = null;
+    app.shareText = ''; app.admin = false; app.adminData = null; app.serverHash = null; app.pass = null;
     const conn = app.conn = new NR.Connection(url, NR.settings.name || 'Player', {
       welcome: (d) => {
         app.owner = d.owner;
@@ -259,9 +278,14 @@
         if (d.account) app.account = d.account;
         if (app.admin) app.adminSend({ op: 'cheats', bits: app.cheats });
         if (create) conn.send(create);
+        if (app.forAdmin) { // connected only for the admin panel: its way back is now the lobby list
+          app.forAdmin = false;
+          if (ui.current === 'admin') ui.show('admin', { from: 'rooms' });
+          else { const at = ui.current, args = ui.args; app.conn = null; conn.close(); app.admin = false; if (at) ui.show(at, args); return; }
+        }
         app.serverInfo().then((info) => {
           if (!info) return;
-          app.shareText = !info.host ? location.host : info.ips[0] ? `${info.ips[0]}:${info.port}` : '';
+          app.shareText = !info.host ? (location.protocol === 'https:' ? location.origin : location.host) : info.ips[0] ? `${info.ips[0]}:${info.port}` : '';
           if (ui.current === 'lobby' || ui.current === 'rooms') ui.refresh();
         });
       },
@@ -284,6 +308,7 @@
         if (d.why === 'match' && d.gained > 0) { app.earned = d.gained; if (ui.current === 'results') ui.refresh(); }
         if (ui.current === 'shop') ui.refresh();
       },
+      pass: (d) => { app.pass = d; if (ui.current === 'lobby') ui.refresh(); },
       left: (d) => {
         if (d.msg) ui.toast(d.msg, 4000);
         if (app.inLobby || app.creating) app.toRooms();
@@ -293,7 +318,7 @@
         const before = app.lobby;
         app.lobby = d;
         if (before && before.hostId !== d.hostId && d.hostId === conn.id) ui.toast('You are now the host of this lobby.', 4000);
-        if (app.mode === 'online' || ui.current === 'results' || ui.current === 'skins' || ui.current === 'admin' || ui.current === 'rename') return;
+        if (app.mode === 'online' || ui.current === 'results' || ui.current === 'skins' || ui.current === 'admin' || ui.current === 'rename' || ui.current === 'pay') return;
         // The server repeats the lobby every second to refresh pings. Rebuilding the
         // screen each time would flicker and swallow clicks, so only do it for real changes.
         if (ui.current === 'lobby' && before && lobbyKey(before) === lobbyKey(d)) ui.updatePings(d);
@@ -308,7 +333,7 @@
         }
         app.game.startRound(d);
         app.earned = 0;
-        if (ui.current !== 'pause' && !(ui.args && ui.args.inGame)) { ui.hide(); setPlaying(true); }
+        if (ui.current !== 'pause' && ui.current !== 'pay' && !(ui.args && ui.args.inGame)) { ui.hide(); setPlaying(true); }
       },
       snap: (d) => { if (app.game && app.mode === 'online') app.game.onSnap(d); },
       owner: (d) => {
@@ -319,17 +344,16 @@
       },
       // The server would not have our name: use the one it gave, so it is not sent again.
       renamed: (d) => { NR.settings.name = d.name; NR.saveSettings(); ui.toast(d.msg, 7000); },
-      notice: (d) => ui.toast(d.from === 'owner' ? `From the owner: ${d.msg}` : d.msg, d.from === 'owner' ? 9000 : 6000),
+      notice: (d) => ui.toast(d.from === 'owner' ? `From the owner${d.to ? ', to you' : ''}: ${d.msg}` : d.msg, d.from === 'owner' ? 9000 : 6000),
       adm: (d) => {
-        const same = JSON.stringify(app.adminData) === JSON.stringify(d);
         app.adminData = d; app.cheats = d.cheats;
-        if (ui.current === 'admin' && !same) ui.refresh();
+        if (ui.current === 'admin') ui.adminNews();
       },
       end: (d) => {
         if (!app.inLobby) return;
         const game = app.game;
-        if (!d.result) { app.toLobby(); ui.toast('The host ended the match.'); return; }
-        setTimeout(() => { if (app.mode === 'online' && app.game === game) { setPlaying(false); ui.show('results', { result: d.result, info: d.info, online: true }); } }, 1400);
+        if (!d.result) { if (ui.current === 'pay') return; app.toLobby(); ui.toast('The host ended the match.'); return; }
+        setTimeout(() => { if (app.mode === 'online' && app.game === game && ui.current !== 'pay') { setPlaying(false); ui.show('results', { result: d.result, info: d.info, online: true }); } }, 1400);
       },
       closed: (msg, why) => {
         if (app.conn !== conn) return;
@@ -346,7 +370,7 @@
         }
         ui.show('join', { error: again && why !== 'refused' ? 'Could not get back in: the server did not answer in time.' : msg });
       }
-    }, NR.settings.skins[0], { cid: NR.clientId, key: NR.isOwner() ? NR.settings.ownerKey.trim() : undefined, rejoin: !!again });
+    }, NR.settings.skins[0], { cid: NR.clientId, key: NR.hasOwnerKey() ? NR.settings.ownerKey.trim() : undefined, rejoin: !!again });
   };
 
   app.toLobby = () => {
@@ -513,4 +537,5 @@
   if (rejoining) { ui.show('rejoin', { until: comeback.until }); app.connect(comeback.addr, NR.settings.name, null, { until: comeback.until }); }
   if (document.fonts) document.fonts.ready.then(() => renderer.resize());
   requestAnimationFrame(frame);
+  if (!window.nrRetrying) try { sessionStorage.removeItem('nr-retry'); } catch (e) { /* private mode */ } // everything loaded (index.html)
 })(globalThis.NR);

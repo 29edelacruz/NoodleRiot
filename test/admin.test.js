@@ -98,6 +98,80 @@ test('owner actions: give, heal, knock out, skip the round; cheats last between 
   assert.ok(m.sim.over && m.sim.winner === null, 'skipped, nobody wins');
 });
 
+test('tricks for one or for everyone else: disarm, arm, shield, bring, launch, freeze', () => {
+  NR.STAGES.adminlab = NR_lab;
+  const m = new NR.Match({ roster: [{ id: 0, slot: 0, name: 'A' }, { id: 1, slot: 1, name: 'B' }, { id: 2, slot: 2, name: 'C' }], rules: { mode: 'rounds', target: 3 }, stage: 'adminlab', seed: 5 });
+  for (let i = 0; i < C.COUNTDOWN + 10; i++) m.step({});
+  const [me, b, c] = m.sim.fighters, act = (op, target) => m.ownerAction(op, target, '', 0);
+
+  act('armall');
+  assert.ok(me.weapon && b.weapon && c.weapon, 'everyone has a weapon');
+  const mine = me.weapon;
+  act('disarm', 1);
+  assert.ok(!b.weapon && c.weapon, 'only the one');
+  act('arm', 1); assert.ok(b.weapon);
+  act('disarmall');
+  assert.ok(!b.weapon && !c.weapon && me.weapon === mine, 'everyone but the owner');
+  for (let i = 0; i < 30; i++) m.step({ 1: { m: i % 2 ? 0 : BTN.GRAB, a: 0 } });
+  assert.ok(!b.weapon, 'and cannot grab it straight back');
+
+  act('protect', 1);
+  m.sim.damage(b, 50, 5, 0, 0, 'bat');
+  assert.equal(b.hp, 100, 'shielded');
+
+  act('bring', 1);
+  assert.ok(Math.hypot(b.body.position.x - me.body.position.x, b.body.position.y - me.body.position.y) < 10, 'brought here');
+
+  act('freezeall');
+  assert.ok(b.stun > 0 && c.stun > 0 && !(me.stun > 0), 'all but the owner');
+  act('launchall');
+  assert.ok(b.body.velocity.y < -20 && c.body.velocity.y < -20, 'up they go');
+  assert.equal(me.st, ST.ACTIVE);
+  for (const op of ['disarm', 'arm', 'protect', 'bring']) { act(op, 'nobody'); act(op); } // unknown: nothing happens
+  for (let i = 0; i < 120; i++) m.step({});
+  for (const f of m.sim.fighters) assert.ok(Number.isFinite(f.body.position.x + f.body.position.y));
+});
+
+test('the owner messages and moves one person, and fills, starts and closes lobbies', { timeout: 20000 }, async () => {
+  const srv = await startServer(0, { ownerHash: HASH }), url = `ws://127.0.0.1:${srv.port}/play`;
+  try {
+    const owner = client(url, { name: 'Boss', key: KEY, cid: 'boss-browser' }), host = client(url, { name: 'Host', cid: 'host-browser' }), guest = client(url, { name: 'Guest', cid: 'guest-browser' });
+    for (const c of [owner, host, guest]) await c.until('welcome');
+    const gid = guest.last('welcome').id;
+    const adm = async (o) => { owner.send({ t: 'adm', ...o }); await wait(150); return owner.last('adm'); };
+    host.send({ t: 'create', size: 4 });
+    const id = (await host.until('entered')).id, lobby = srv.hall.lobbies.get(id);
+
+    await adm({ op: 'tell', id: gid, msg: 'Hello there' });
+    assert.deepEqual([guest.last('notice').msg, guest.last('notice').from], ['Hello there', 'owner']);
+    assert.equal(host.last('notice'), undefined, 'nobody else sees it');
+
+    await adm({ op: 'start', lobby: id });
+    assert.ok(!lobby.match, 'one person is not a match');
+    await adm({ op: 'move', id: gid, lobby: id });
+    assert.equal((await guest.until('entered')).id, id);
+    assert.equal(srv.hall.clients.get(gid).lobby, lobby);
+    await adm({ op: 'move', id: gid, lobby: id }); // there already
+    await adm({ op: 'move', id: gid, lobby: 999 });
+    assert.equal(lobby.slots.filter((s) => s && s.id === gid).length, 1);
+
+    await adm({ op: 'fill', lobby: id, bot: 'constructor' });
+    assert.equal(lobby.slots.filter(Boolean).length, 2, 'only real bot skills');
+    await adm({ op: 'fill', lobby: id, bot: 'easy' });
+    assert.deepEqual(lobby.slots.slice(2).map((s) => s.bot), ['easy', 'easy']);
+    let view = await adm({ op: 'start', lobby: id });
+    assert.ok(lobby.match, 'started from outside the lobby');
+    assert.equal(view.lobbies[0].playing, true);
+
+    guest.send({ t: 'adm', op: 'closeall' }); await wait(100);
+    assert.equal(srv.hall.lobbies.size, 1, 'not from others');
+    view = await adm({ op: 'closeall' });
+    assert.equal(view.lobbies.length, 0);
+    assert.match((await guest.until('left')).msg, /closed every lobby/);
+    assert.ok(view.log.length && view.log[0].at >= view.log[view.log.length - 1].at, 'a log, newest first');
+  } finally { srv.close(); }
+});
+
 test('prediction learns the owner’s cheats from the server', () => {
   const sim = duel(); run(sim, C.COUNTDOWN);
   sim.fighters[0].ch = CHEAT.JUMP | CHEAT.FAST;

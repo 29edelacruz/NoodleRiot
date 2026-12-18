@@ -8,6 +8,19 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Noodle Riot</title>
+<!-- If a file of the game does not arrive, try again a few times instead of showing half a game. -->
+<script>
+addEventListener('error', function (e) {
+  var el = e.target;
+  if (!el || (el.tagName !== 'SCRIPT' && el.tagName !== 'LINK') || window.nrRetrying) return;
+  window.nrRetrying = true;
+  var n = 9;
+  try { n = Number(sessionStorage.getItem('nr-retry')) || 0; sessionStorage.setItem('nr-retry', n + 1); } catch (err) { /* private mode: do not loop */ }
+  if (n < 4) { setTimeout(function () { location.reload(); }, 500 * (n + 1)); return; }
+  try { sessionStorage.removeItem('nr-retry'); } catch (err) { /* private mode */ }
+  addEventListener('load', function () { document.body.textContent = 'Part of the game could not be loaded. Check your connection, then refresh the page.'; document.body.style.padding = '40px'; });
+}, true);
+</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>

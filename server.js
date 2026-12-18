@@ -20,6 +20,10 @@
  * as if they were its host and join any lobby, even a full one; remove, disconnect,
  * rename, ban and unban people; rename, end or close any lobby; send everyone a
  * message; lock the server to newcomers; and use cheats and tricks in their matches.
+ * So are the Formbar users in adminPlayers (formbar.json, or ADMIN_PLAYERS in .env),
+ * whatever browser they log in with. Admins can also message or move one person, start
+ * or close lobbies, give coins and free play, set the entry fee and how long it lasts,
+ * and see a log of what happened.
  *
  * Inappropriate names are replaced with one of the fighters' names; trying another
  * within a week earns a 24-hour ban. The owner can rename anyone, to a name of their
@@ -41,8 +45,8 @@
  *                      outside a lobby: create, enter, and on the server's own PC: close
  *                      inside one: exit, i (input), and from its host: setup, start, stop, kick, promote
  *                      from the owner: adm (list, kick, drop, ban, unban, unbanall, rename, forgive, join,
- *                      lname, stop, close, say, lock, cheats, act)
- *   server -> client   welcome, rooms, pong, error, owner, renamed, notice, adm, coins
+ *                      lname, stop, close, say, lock, cheats, act, tell, move, fill, start, closeall, coins, free, entry)
+ *   server -> client   welcome, rooms, pong, error, owner, renamed, notice, adm, coins, pass (what playing costs them)
  *                      entered, left, lobby, round, s (snapshot), end
  */
 'use strict';
@@ -50,6 +54,7 @@ const http = require('http');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const zlib = require('zlib');
 const { WebSocketServer } = require('ws');
 const NR = require('./load-shared.js');
 const { isBadName } = require('./moderation.js');
@@ -67,7 +72,11 @@ const STRIKE_DAYS = 7;      // how long an inappropriate name is remembered
 const NAME_BAN_HOURS = 24;  // the ban for a second one
 const BAN_HOURS = [1, 24, 168, 0]; // what the owner can choose; 0 is for ever
 const HOLD_SECONDS = 30;    // how long a place is kept for someone who left
-const OWNER_ACTS = ['give', 'heal', 'healall', 'smite', 'launch', 'freeze', 'rain', 'win', 'skip', 'sahur', 'unsahur', 'piece'];
+const OWNER_ACTS = ['give', 'heal', 'healall', 'smite', 'launch', 'freeze', 'rain', 'win', 'skip', 'sahur', 'unsahur', 'piece',
+  'disarm', 'arm', 'protect', 'bring', 'launchall', 'freezeall', 'disarmall', 'armall'];
+const EARLY_SECONDS = 30;   // a match stopped before this gives back what it cost
+const LOG_KEPT = 80;        // lines of what happened, for the admin panel
+const GIFT_MAX = 100000;    // coins an admin can give or take at once
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
 
 const isLocal = (addr) => /^(::1|127\.|::ffff:127\.)/.test(addr || '');
@@ -105,6 +114,15 @@ const UNPAID_OK = /^\/(pay\.html|pay\.js|style\.css|fonts\/[\w.-]+)$/;
 /** Whether this request may have the game: from the server's own PC, or a paid-up login. */
 const mayPlay = (req, accounts) => origin(req).here || !accounts || accounts.mayPlay(req);
 
+/**
+ * Whether a connection comes from this server's own page. Browsers send the login cookie
+ * from some other pages too (another port or subdomain), and those must not act as an admin.
+ */
+function ownPage(req) {
+  if (!req.headers.origin) return true; // not a browser
+  try { return [req.headers.host, req.headers['x-forwarded-host']].includes(new URL(req.headers.origin).host); } catch (e) { return false; }
+}
+
 function serveFile(req, res, port, accounts) {
   if (accounts && accounts.route(req, res)) return; // /login, /logout, /api/me, paying
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return; }
@@ -123,11 +141,37 @@ function serveFile(req, res, port, accounts) {
   }
   const file = path.join(ROOT, path.normalize(url === '/' ? '/index.html' : url));
   if (!file.startsWith(ROOT + path.sep) || !TYPES[path.extname(file)]) { res.writeHead(404).end('Not found'); return; }
-  fs.readFile(file, (err, data) => {
+  const ext = path.extname(file);
+  readStatic(file, (err, f) => {
     if (err) { res.writeHead(404).end('Not found'); return; }
-    // The page at / depends on whether this browser has paid, so never keep it.
-    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)], 'Cache-Control': path.extname(file) === '.html' ? 'no-store' : 'no-cache', 'X-Content-Type-Options': 'nosniff', Vary: 'Cookie' });
-    res.end(data);
+    // The page at / depends on whether this browser has paid, so never keep it. Files named
+    // with a version (build.js) never change; others are checked each time, which is quick.
+    const keep = ext === '.html' ? 'no-store' : /[?&]v=[0-9a-f]+/.test(req.url) ? 'private, max-age=31536000, immutable' : 'no-cache';
+    const head = { 'Content-Type': TYPES[ext], 'Cache-Control': keep, 'X-Content-Type-Options': 'nosniff', Vary: 'Cookie, Accept-Encoding' };
+    if (ext !== '.html') {
+      head.ETag = f.etag;
+      if (String(req.headers['if-none-match'] || '').split(/,\s*/).includes(f.etag)) { res.writeHead(304, head).end(); return; }
+    }
+    const zip = f.gz && /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+    if (zip) head['Content-Encoding'] = 'gzip';
+    res.writeHead(200, head).end(zip ? f.gz : f.data);
+  });
+}
+
+const statics = new Map(); // file -> { etag, data, gz }, read again when the file changes
+
+/** A file of the page, with a compressed copy if it is text. */
+function readStatic(file, done) {
+  fs.stat(file, (err, st) => {
+    if (err || !st.isFile()) { done(err || new Error('not a file')); return; }
+    const etag = `W/"${st.size.toString(36)}-${Math.round(st.mtimeMs).toString(36)}"`, had = statics.get(file);
+    if (had && had.etag === etag) { done(null, had); return; }
+    fs.readFile(file, (err2, data) => {
+      if (err2) { done(err2); return; }
+      const keep = (gz) => { const f = { etag, data, gz }; statics.set(file, f); done(null, f); };
+      if (path.extname(file) === '.woff2') keep(null); // already compressed
+      else zlib.gzip(data, (e, gz) => keep(e ? null : gz));
+    });
   });
 }
 
@@ -209,6 +253,9 @@ const presetName = () => NR.LOOKS[Math.floor(Math.random() * NR.LOOKS.length)].n
 /** A skin sent by a player, made safe; null means "the default for my slot". */
 const readSkin = (s) => (s && typeof s === 'object' ? NR.cleanSkin(s) : null);
 
+/** What playing costs, in words: { fee, hours, per }. */
+const entryText = ({ fee, hours, per }) => (!fee ? 'free' : `${fee} digipog${fee === 1 ? '' : 's'}${per === 'match' ? ' a match' : ', '}${per === 'match' ? '' : hours ? `for ${hours} hour${hours === 1 ? '' : 's'}` : 'once, for good'}`);
+
 class Hall {
   /** @param {object} o  { bans: file to keep bans in (none: memory only), ownerHash: who the owner is, accounts, holdMs } */
   constructor(o = {}) {
@@ -218,6 +265,10 @@ class Hall {
     if (this.accounts) this.accounts.onChange((id, coins, gained, why) => {
       for (const c of this.clients.values()) if (c.account && c.account.id === id) send(c, { t: 'coins', coins, gained, why });
     });
+    if (this.accounts) {
+      this.accounts.onPass((id) => this.passes(id));
+      this.accounts.inMatch = (id) => [...this.lobbies.values()].some((l) => l.match && l.people.some((q) => { const p = l.person(q); return p && p.account && p.account.id === id; }));
+    }
     this.clients = new Map(); // id -> client
     this.lobbies = new Map(); // id -> Lobby
     this.nextId = 1;
@@ -225,14 +276,49 @@ class Hall {
     this.ownerHash = o.ownerHash === undefined ? NR.OWNER_HASH : o.ownerHash;
     this.locked = false; // by the owner: nobody new gets in
     this.started = Date.now();
+    this.log = []; // what happened lately, for the admin panel: { at, msg }
+  }
+
+  /** Print something that happened, and keep it for the admin panel. */
+  note(msg) {
+    console.log('  ' + msg);
+    this.log.push({ at: Date.now(), msg });
+    if (this.log.length > LOG_KEPT) this.log.shift();
   }
 
   /**
-   * @param {object} from  origin(): { ip, here }
+   * How someone gets into the next match: 'free', 'match' (it uses up one they paid for),
+   * or null if they have to pay first. `left`: the matches they have, if some are spoken for.
+   */
+  ticket(p, left) {
+    const a = this.accounts, id = p.account ? p.account.id : null;
+    if (!a || !a.cfg.entryFee || p.owner || p.admin) return 'free';
+    if (id !== null && a.paidUntil(id) > Date.now()) return 'free';
+    if (id !== null && (left === undefined ? a.matchesLeft(id) : left) > 0) return 'match';
+    return a.cfg.entryPer === 'match' ? null : 'free'; // by the hour: time that runs out while they are here does not put them out
+  }
+
+  /** Tell someone where they stand: the price, how many matches they have left, whether they must pay. */
+  sendPass(c) {
+    if (!this.accounts) return;
+    const t = this.ticket(c);
+    send(c, { t: 'pass', ...this.accounts.price(), left: c.account ? this.accounts.matchesLeft(c.account.id) : 0, free: t === 'free', must: t === null });
+  }
+
+  /** The price changed, or what one player (Formbar id) has: tell them and their lobbies. */
+  passes(id) {
+    for (const c of this.clients.values()) if (id === undefined || (c.account && c.account.id === id)) { this.sendPass(c); if (c.lobby) c.lobby.sendSoon(); }
+  }
+
+  /** Admin: whoever has the owner's key, or is logged in as one of adminPlayers. */
+  isAdmin(c, key) { return NR.isOwnerKey(key, this.ownerHash) || !!(c.ownPage && c.account && this.accounts && this.accounts.isAdmin(c.account.id)); }
+
+  /**
+   * @param {object} from  origin(): { ip, here }, and ownPage()
    * @param {?object} account  the Formbar account this browser is logged in with: { id, name }
    */
   connect(ws, from, account = null) {
-    const c = { id: this.nextId++, ws, owner: from.here, ip: from.ip, cid: null, key: null, account, admin: false, cheats: 0, keyTries: 0, lobby: null, name: '', skin: null, rtt: 0, queue: [], last: { m: 0, a: null }, ack: 0, seen: null, ready: false, budget: 200 };
+    const c = { id: this.nextId++, ws, owner: from.here, ip: from.ip, ownPage: !!from.ownPage, cid: null, key: null, account, admin: false, cheats: 0, keyTries: 0, lobby: null, name: '', skin: null, rtt: 0, queue: [], last: { m: 0, a: null }, ack: 0, seen: null, ready: false, budget: 200 };
     ws.on('message', (raw) => {
       if (c.budget-- <= 0) { ws.terminate(); return; } // refilled every second; stops floods
       let d;
@@ -247,7 +333,7 @@ class Hall {
   /** Someone's connection closed. If they were in a lobby, their place there is kept for a while. */
   gone(c) {
     if (!this.clients.delete(c.id)) return;
-    console.log(`  - ${c.name} left (${this.clients.size} connected)`);
+    this.note(`- ${c.name} left (${this.clients.size} connected)`);
     if (c.lobby) c.lobby.leave(c, !c.noHold); // banned or disconnected by the owner: no place kept
   }
 
@@ -268,9 +354,9 @@ class Hall {
     if (d.v !== NR.PROTOCOL) return refuse('You and the server have different versions of the game. Refresh the page and try again.');
     if (this.clients.size >= MAX_CLIENTS) return refuse('This server is full.');
     c.cid = typeof d.cid === 'string' && /^[\w-]{8,64}$/.test(d.cid) ? d.cid : null;
-    c.admin = NR.isOwnerKey(d.key, this.ownerHash);
+    c.admin = this.isAdmin(c, d.key);
     const ban = !c.admin && this.bans.find(c.ip, c.cid);
-    if (ban) { console.log(`  Refused ${cleanName(d.name) || 'someone'}: banned`); return refuse(banText(ban)); }
+    if (ban) { this.note(`Refused ${cleanName(d.name) || 'someone'}: banned`); return refuse(banText(ban)); }
     if (this.locked && !c.admin) return refuse('This server is not letting anyone new in right now. Try again later.');
     c.name = cleanName(d.name) || `Player ${c.id}`;
     // Who this is, to give back a place they left: their Formbar account, or else their browser.
@@ -288,9 +374,10 @@ class Hall {
     if (held && this.clients.has(held.id)) held = null; // they are still here, in another tab
     if (held) c.id = held.id; // the same id, so the fighter in the match is theirs again
     this.clients.set(c.id, c);
-    console.log(`  + ${c.name} joined${c.admin ? ' (the owner)' : ''}${c.account ? ` (Formbar: ${c.account.name})` : ''} (${this.clients.size} connected)`);
+    this.note(`+ ${c.name} joined${c.admin ? ' (the owner)' : ''}${c.account ? ` (Formbar: ${c.account.name})` : ''} (${this.clients.size} connected)`);
     // ownerHash: whose key this server takes, so the owner can tell a different copy of the game.
     send(c, { t: 'welcome', id: c.id, owner: c.owner, admin: c.admin, ownerHash: this.ownerHash || '', held: held ? held.lobby.id : null, account: c.account && this.accounts ? this.accounts.view(c.account.id) : null });
+    this.sendPass(c);
     if (renamed) this.renamed(c, `That name is not allowed here, so you are ${c.name}. Another name like that gets you banned for ${NAME_BAN_HOURS} hours.`);
     // Straight back in after losing the connection; otherwise their lobby is marked in the list.
     if (held && d.rejoin === true) held.lobby.rejoin(c);
@@ -301,7 +388,7 @@ class Hall {
 
   /** Someone chose an inappropriate name. The second time in a week: banned for a day. */
   offend(c, what) {
-    if (!this.bans.strike(c)) { console.log(`  Inappropriate ${what} from ${c.ip}: replaced`); return false; }
+    if (!this.bans.strike(c)) { this.note(`Inappropriate ${what} from ${c.ip}: replaced`); return false; }
     this.ban(c, NAME_BAN_HOURS, `Inappropriate ${what}, twice`);
     return true;
   }
@@ -320,7 +407,7 @@ class Hall {
   /** Ban someone, and send away everyone on the same address or browser. */
   ban(c, hours, reason) {
     const ban = this.bans.add(c, hours, reason);
-    console.log(`  ${c.name} was banned ${hours ? `for ${hours} hours` : 'for good'}: ${reason}`);
+    this.note(`${c.name} was banned ${hours ? `for ${hours} hours` : 'for good'}: ${reason}`);
     const out = (o) => { o.noHold = true; send(o, { t: 'error', msg: banText(ban) }); o.ws.close(); };
     for (const o of [...this.clients.values()]) if (o !== c && !o.admin && ((ban.ip && o.ip === ban.ip) || (ban.cid && o.cid === ban.cid))) out(o);
     out(c);
@@ -332,10 +419,10 @@ class Hall {
     const other = who && who !== c && !who.admin;
     switch (d.op) {
       case 'kick':
-        if (other && who.lobby) { console.log(`  The owner removed ${who.name} from "${who.lobby.name}"`); who.lobby.removed.add(who.id); who.lobby.expel(who, 'The owner of the game removed you from the lobby.'); }
+        if (other && who.lobby) { this.note(`The owner removed ${who.name} from "${who.lobby.name}"`); who.lobby.removed.add(who.id); who.lobby.expel(who, 'The owner of the game removed you from the lobby.'); }
         break;
       case 'drop': // off the server, free to come back
-        if (other) { console.log(`  The owner disconnected ${who.name}`); who.noHold = true; send(who, { t: 'error', msg: 'The owner of the game disconnected you.' }); who.ws.close(); }
+        if (other) { this.note(`The owner disconnected ${who.name}`); who.noHold = true; send(who, { t: 'error', msg: 'The owner of the game disconnected you.' }); who.ws.close(); }
         break;
       case 'ban':
         if (other) this.ban(who, BAN_HOURS.includes(d.hours) ? d.hours : 24, 'Banned by the owner');
@@ -345,7 +432,7 @@ class Hall {
         break;
       case 'unbanall':
         this.bans.clear();
-        console.log('  The owner lifted every ban');
+        this.note('The owner lifted every ban');
         break;
       case 'forgive':
         if (who) this.bans.forgive(who);
@@ -361,12 +448,12 @@ class Hall {
         break;
       case 'say': {
         const msg = cleanName(d.msg, 160);
-        if (msg) { console.log(`  The owner says: ${msg}`); for (const o of this.clients.values()) send(o, { t: 'notice', msg, from: 'owner' }); }
+        if (msg) { this.note(`The owner says: ${msg}`); for (const o of this.clients.values()) send(o, { t: 'notice', msg, from: 'owner' }); }
         break;
       }
       case 'lock':
         this.locked = !!d.on;
-        console.log(`  The owner ${this.locked ? 'locked' : 'unlocked'} the server`);
+        this.note(`The owner ${this.locked ? 'locked' : 'unlocked'} the server`);
         break;
       case 'rename':
         // To the name the owner chose, or a fighter's. Never a ban by itself: with a warning,
@@ -375,7 +462,7 @@ class Hall {
           const warn = d.warn !== false;
           who.name = cleanName(d.name) || presetName();
           if (warn) this.bans.strike(who);
-          console.log(`  The owner renamed someone to ${who.name}${warn ? ', with a warning' : ''}`);
+          this.note(`The owner renamed someone to ${who.name}${warn ? ', with a warning' : ''}`);
           this.renamed(who, `The owner changed your name to ${who.name}.` + (warn ? ` Another inappropriate name gets you banned for ${NAME_BAN_HOURS} hours.` : ''));
         }
         break;
@@ -391,8 +478,53 @@ class Hall {
         if (match && c.cheats) c.lobby.cheated.add(c.id); // no coins for that match
         break;
       case 'act':
-        if (match && OWNER_ACTS.includes(d.what)) { match.ownerAction(d.what, d.target, String(d.weapon || '')); c.lobby.cheated.add(c.id); }
+        if (match && OWNER_ACTS.includes(d.what)) { match.ownerAction(d.what, d.target, String(d.weapon || ''), c.id); c.lobby.cheated.add(c.id); }
         break;
+      case 'tell': { // a message for one person
+        const msg = cleanName(d.msg, 160);
+        if (who && msg) { this.note(`The owner to ${who.name}: ${msg}`); send(who, { t: 'notice', msg, from: 'owner', to: 'you' }); }
+        break;
+      }
+      case 'move': // into a lobby of the owner's choosing
+        if (!other || !lobby || who.lobby === lobby) break;
+        if (lobby.clients.size >= MAX_IN_LOBBY) { send(c, { t: 'notice', msg: 'That lobby is full.' }); break; }
+        this.note(`The owner moved ${who.name} to "${lobby.name}"`);
+        if (who.lobby) who.lobby.expel(who, null);
+        lobby.removed.delete(who.id);
+        if (lobby.away.has(who.id)) lobby.rejoin(who); else { this.letGo(who); lobby.join(who); }
+        send(who, { t: 'notice', msg: `The owner of the game moved you to “${lobby.name}”.` });
+        break;
+      case 'fill': // bots in every empty slot
+        if (lobby && !lobby.match && Object.hasOwn(NR.SKILLS, d.bot)) {
+          lobby.slots = lobby.slots.map((s, i) => s || { id: 'bot' + i, bot: d.bot });
+          lobby.send();
+        }
+        break;
+      case 'start':
+        if (!lobby || lobby.match) break;
+        lobby.start();
+        if (lobby.match) this.note(`The owner started the match in "${lobby.name}"`);
+        else send(c, { t: 'notice', msg: 'That lobby needs at least two fighters who can play. Fill it with bots first.' });
+        break;
+      case 'closeall':
+        this.note('The owner closed every lobby');
+        for (const l of [...this.lobbies.values()]) l.close('The owner of the game closed every lobby.');
+        break;
+      case 'coins': { // give coins, or take them (n below 0), from an account that has logged in here
+        const n = Math.trunc(Number(d.n)), u = this.accounts && Number.isInteger(d.fb) ? this.accounts.view(d.fb) : null;
+        if (!u || !n || Math.abs(n) > GIFT_MAX) break;
+        const left = this.accounts.addCoins(u.id, n, 'owner');
+        this.note(`The owner ${n > 0 ? 'gave' : 'took'} ${Math.abs(n)} coins ${n > 0 ? 'to' : 'from'} ${u.name || `Formbar user ${u.id}`}: now ${left}`);
+        break;
+      }
+      case 'free': // play without paying: by Formbar user id, whether or not they have been here
+        if (this.accounts && this.accounts.setFree(d.fb, d.on === true)) { this.note(`The owner ${d.on === true ? 'lets' : 'no longer lets'} Formbar user ${d.fb} play free`); this.passes(d.fb); }
+        break;
+      case 'entry': { // the entry fee and its hours; without them, back to the server's settings
+        const a = this.accounts, to = d.reset === true ? a && a.base : d;
+        if (a && a.setEntry(to)) { this.note(`The owner set playing to ${entryText(to)}`); this.passes(); }
+        break;
+      }
     }
     send(c, this.adminView(c));
   }
@@ -402,11 +534,13 @@ class Hall {
     return {
       t: 'adm', cheats: c.cheats, locked: this.locked, up: Date.now() - this.started, lobby: c.lobby ? c.lobby.id : null,
       players: [...this.clients.values()].map((o) => ({
-        id: o.id, name: o.name, ip: o.ip, admin: o.admin, me: o === c, warned: !o.admin && this.bans.warned(o), formbar: o.account ? o.account.name : null,
+        id: o.id, name: o.name, ip: o.ip, admin: o.admin, me: o === c, warned: !o.admin && this.bans.warned(o), formbar: o.account ? o.account.name : null, fb: o.account ? o.account.id : null, rtt: o.rtt,
         lobby: o.lobby ? o.lobby.name : null, lobbyId: o.lobby ? o.lobby.id : null, playing: !!(o.lobby && o.lobby.match)
       })),
       lobbies: [...this.lobbies.values()].map((l) => ({ id: l.id, name: l.name, host: l.hostName(), people: l.clients.size, size: l.slots.length, playing: !!l.match })),
-      bans: this.bans.active().map((b) => ({ id: b.id, name: b.name, ip: b.ip, at: b.at, until: b.until, reason: b.reason }))
+      bans: this.bans.active().map((b) => ({ id: b.id, name: b.name, ip: b.ip, at: b.at, until: b.until, reason: b.reason })),
+      accounts: this.accounts ? this.accounts.list() : [], entry: this.accounts ? { ...this.accounts.price(), base: this.accounts.base, changed: !!this.accounts.changed, ready: !!this.accounts.cfg.payTo } : null,
+      log: this.log.slice(-LOG_KEPT).reverse()
     };
   }
 
@@ -418,8 +552,9 @@ class Hall {
     if (d.t === 'skin') { c.skin = readSkin(d.skin); if (c.lobby) c.lobby.sendSoon(); return; } // worn from the next match on
     if (d.t === 'owner') {
       if (c.admin || c.keyTries++ >= 5) return;
-      c.admin = NR.isOwnerKey(d.key, this.ownerHash);
-      if (c.admin) console.log(`  ${c.name} signed in as the owner`);
+      c.admin = this.isAdmin(c, d.key);
+      if (c.admin) this.note(`${c.name} signed in as the owner`);
+      if (c.admin) this.sendPass(c);
       if (c.admin && c.lobby) c.lobby.send(true); // they can run it now
       return send(c, { t: 'owner', ok: c.admin });
     }
@@ -441,7 +576,7 @@ class Hall {
     }
     const lobby = new Lobby(this, this.nextId++, name || `${c.name}’s lobby`, NR.cleanSize(d.size));
     this.lobbies.set(lobby.id, lobby);
-    console.log(`  ${c.name} opened "${lobby.name}"`);
+    this.note(`${c.name} opened "${lobby.name}"`);
     lobby.join(c);
   }
 
@@ -474,6 +609,7 @@ class Hall {
     for (const l of [...this.lobbies.values()]) {
       try { l.tick(); } catch (e) { // a bug in one match must not take the others down
         console.error(`  Match in "${l.name}" stopped by an error:`, e);
+        l.giveBack(true);
         l.stop();
       }
     }
@@ -492,6 +628,7 @@ class Lobby {
     this.match = null; this.roundId = 0; this.events = [];
     this.away = new Map();                   // id -> someone who left and can come back: { id, key, name, skin, account, until, timer }
     this.people = [];                        // the people (not bots) in the match being played, by id
+    this.tickets = new Map();                // Formbar id -> matches this one used up
     this.cheated = new Set();                // ids of whoever used the owner's cheats or tricks in it
   }
 
@@ -534,8 +671,8 @@ class Lobby {
     if (hold && seated && c.key && this.hall.holdMs > 0) {
       const timer = setTimeout(() => this.release(c.id), this.hall.holdMs);
       timer.unref();
-      this.away.set(c.id, { id: c.id, key: c.key, name: c.name, skin: c.skin, account: c.account, until: Date.now() + this.hall.holdMs, timer });
-      console.log(`  "${this.name}": ${c.name}'s place is kept for ${Math.round(this.hall.holdMs / 1000)} seconds`);
+      this.away.set(c.id, { id: c.id, key: c.key, name: c.name, skin: c.skin, account: c.account, owner: c.owner, admin: c.admin, until: Date.now() + this.hall.holdMs, timer });
+      this.hall.note(`"${this.name}": ${c.name}'s place is kept for ${Math.round(this.hall.holdMs / 1000)} seconds`);
       this.send();
       return;
     }
@@ -558,7 +695,7 @@ class Lobby {
     clearTimeout(a.timer);
     this.away.delete(id);
     if (this.hall.lobbies.get(this.id) !== this) return; // closed meanwhile
-    console.log(`  "${this.name}": ${a.name} did not come back${this.match ? '; a bot takes over' : ''}`);
+    this.hall.note(`"${this.name}": ${a.name} did not come back${this.match ? '; a bot takes over' : ''}`);
     this.free(id);
   }
 
@@ -569,7 +706,7 @@ class Lobby {
     this.away.delete(c.id);
     Object.assign(c, { lobby: this, queue: [], ack: 0, seen: null, last: { m: 0, a: null } });
     this.clients.set(c.id, c);
-    console.log(`  "${this.name}": ${c.name} came back`);
+    this.hall.note(`"${this.name}": ${c.name} came back`);
     send(c, { t: 'entered', id: this.id, back: true });
     this.send();
     if (this.match) this.sendRound(c);
@@ -578,13 +715,14 @@ class Lobby {
   shut() {
     for (const a of this.away.values()) clearTimeout(a.timer);
     this.away.clear();
-    this.match = null; this.hall.lobbies.delete(this.id); this.hall.changed(); console.log(`  "${this.name}" closed`);
+    this.match = null; this.hall.lobbies.delete(this.id); this.hall.changed(); this.hall.note(`"${this.name}" closed`);
   }
 
   /** Send someone back to the list of lobbies. `hold`: they chose to go, and can come back. */
   expel(c, msg, hold = false) { this.leave(c, hold); send(c, { t: 'left', msg }); send(c, this.hall.list()); }
 
   close(msg) {
+    this.giveBack();
     for (const c of [...this.clients.values()]) this.expel(c, msg);
     if (this.hall.lobbies.get(this.id) === this) this.shut(); // nobody left to wait for
   }
@@ -623,7 +761,15 @@ class Lobby {
     } else if (d.t === 'start') this.start();
   }
 
-  stop() { this.match = null; this.broadcast({ t: 'end', result: null }); this.send(); }
+  /** Stopped in its first seconds (or by an error): whoever paid for this match gets it back. */
+  giveBack(always) {
+    if (!this.match || !(always || (this.match.round === 1 && this.match.sim.tick < EARLY_SECONDS * C.TICK))) return;
+    const t = this.tickets;
+    this.tickets = new Map();
+    for (const [id, n] of t) this.hall.accounts.addMatches(id, n);
+  }
+
+  stop() { this.giveBack(); this.match = null; this.broadcast({ t: 'end', result: null }); this.send(); }
 
   input(c, d) {
     // Inputs are numbered from 1 again each round; one still on its way from the last
@@ -638,18 +784,27 @@ class Lobby {
   // ---- the match
 
   start() {
-    const roster = [], skins = this.skins();
+    const roster = [], skins = this.skins(), tickets = new Map(), broke = [];
     this.slots.forEach((s, slot) => {
       if (!s) return;
       const c = this.person(s.id);
+      if (!s.bot) {
+        const id = c.account && c.account.id, used = tickets.get(id) || 0;
+        const how = this.hall.ticket(c, id && this.hall.accounts ? this.hall.accounts.matchesLeft(id) - used : 0);
+        if (!how) { broke.push(c); return; } // they keep their slot, and watch
+        if (how === 'match') tickets.set(id, used + 1);
+      }
       roster.push({ id: s.id, slot, name: s.bot ? NR.LOOKS[slot].name : c.name, bot: s.bot || null, skin: skins[slot] });
     });
     if (roster.length < 2) return;
+    this.tickets = tickets;
+    for (const [id, n] of tickets) this.hall.accounts.addMatches(id, -n);
+    for (const c of broke) if (c.ws) send(c, { t: 'notice', msg: 'You have no matches left, so you are watching this one. Pay for more in the lobby.' });
     this.match = new NR.Match({ roster, rules: this.rules, stage: this.stage });
     this.people = roster.filter((r) => !r.bot).map((r) => r.id);
     this.cheated = new Set();
     for (const c of this.clients.values()) if (c.admin && c.cheats) { this.match.setCheats(c.id, c.cheats); this.cheated.add(c.id); }
-    console.log(`  "${this.name}": ${roster.map((r) => r.name + (r.bot ? ' (bot)' : '')).join(' vs ')}`);
+    this.hall.note(`"${this.name}": ${roster.map((r) => r.name + (r.bot ? ' (bot)' : '')).join(' vs ')}`);
     this.send();
     this.beginRound();
   }
@@ -683,7 +838,7 @@ class Lobby {
     if (match.sim.tick % SNAP_EVERY === 0 || what === 'end') this.sendSnapshot();
     if (what === 'end') {
       const w = match.roster.find((r) => r.id === match.done.winner);
-      console.log(`  "${this.name}": ${w.name} won the match.`);
+      this.hall.note(`"${this.name}": ${w.name} won the match.`);
       const info = match.info();
       this.match = null;
       this.reward(match);
@@ -739,7 +894,7 @@ class Lobby {
         if (!s) return null;
         if (s.bot) return { id: s.id, slot: i, bot: s.bot, name: NR.LOOKS[i].name, skin: skins[i] };
         const c = this.person(s.id);
-        return { id: s.id, slot: i, name: c.name, rtt: c.rtt || 0, skin: skins[i], away: this.away.has(s.id) || undefined };
+        return { id: s.id, slot: i, name: c.name, rtt: c.rtt || 0, skin: skins[i], away: this.away.has(s.id) || undefined, pay: this.hall.ticket(c) === null || undefined };
       }),
       watching: [...this.clients.values()].filter((c) => !this.slots.some((s) => s && s.id === c.id)).map((c) => c.name)
     });
@@ -763,16 +918,18 @@ function startServer(port, o = {}) {
   const accounts = new Accounts({ file: o.accounts, config: o.formbar });
   const hall = new Hall({ ...o, accounts });
   const server = http.createServer((req, res) => serveFile(req, res, server.address().port, accounts));
+  // Browsers and proxies reuse connections; closing them after Node's usual 5 seconds can
+  // cut off a file just as it is asked for, when someone refreshes.
+  server.keepAliveTimeout = 65000; server.headersTimeout = 66000;
   const wss = new WebSocketServer({ server, path: '/play', maxPayload: 2048, perMessageDeflate: false });
   wss.on('connection', (ws, req) => {
     req.socket.setNoDelay(true);
     if (!mayPlay(req, accounts)) { // not paid: say why, and nothing else
-      const e = accounts.entry(null);
-      ws.send(JSON.stringify({ t: 'error', msg: `Playing on this server costs ${e.fee} digipogs. Open the server's address in your browser, log in with Formbar and pay to play.` }));
+      ws.send(JSON.stringify({ t: 'error', msg: `Playing on this server costs ${accounts.cfg.entryFee} digipogs${accounts.cfg.entryPer === 'match' ? ' a match' : ''}. Open the server's address in your browser, log in with Formbar and pay to play.` }));
       ws.close();
       return;
     }
-    hall.connect(ws, origin(req), accounts.accountOf(req));
+    hall.connect(ws, { ...origin(req), ownPage: ownPage(req) }, accounts.accountOf(req));
   });
   wss.on('error', () => {}); // reported by the http server below
 
@@ -792,7 +949,7 @@ function startServer(port, o = {}) {
     server.once('error', reject);
     server.listen(port, () => resolve({
       hall, accounts, port: server.address().port,
-      close: () => { clearInterval(loop); clearInterval(second); accounts.flush(); for (const ws of wss.clients) ws.terminate(); wss.close(); server.close(); }
+      close: () => { clearInterval(loop); clearInterval(second); accounts.flush(); for (const ws of wss.clients) ws.terminate(); wss.close(); server.close(); if (server.closeAllConnections) server.closeAllConnections(); }
     }));
   });
 }
@@ -805,7 +962,7 @@ if (require.main === module) {
   const port = Number(process.argv[2] || process.env.PORT || 3000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) { console.error('Usage: node server.js [port]   (or PORT in .env)'); process.exit(1); }
   const fb = formbar.loadConfig(path.join(home, 'formbar.json'));
-  startServer(port, { bans: path.join(home, 'bans.json'), accounts: path.join(home, 'accounts.json'), formbar: fb }).then(() => {
+  startServer(port, { bans: path.join(home, 'bans.json'), accounts: path.join(home, 'accounts.json'), formbar: fb }).then(({ accounts }) => {
     const ips = lanAddresses();
     console.log(`
   NOODLE RIOT server is running. Anyone who connects can open a lobby.
@@ -819,8 +976,8 @@ if (require.main === module) {
   ${NR.OWNER_HASH ? 'The owner of the game (whoever has its owner key) is admin here.' : 'No owner key yet: run  node admin-setup.js  to make yours.'}
   Settings: ${fromEnv.length ? `.env (${fromEnv.length} set)` : 'no .env file (copy .env.example to .env)'}, then formbar.json.
   Formbar: ${fb.server}. Players log in at ${fb.clientUrl}, API ${fb.apiUrl}.
-           ${fb.ownerId ? `Digipogs go to Formbar user ${fb.ownerId}.` : 'Paying is off until OWNER_ID is set in .env.'}${fb.freePlayers.length ? ` Free to play: ${fb.freePlayers.join(', ')}.` : ''}
-  Entry: ${fb.entryFee ? `${fb.entryFee} digipogs to play${fb.entryHours ? `, every ${fb.entryHours} hours` : ', once'}.${fb.ownerId ? '' : ' Until ownerId is set, only this PC can play.'}` : 'free (entryFee is 0).'} This PC always plays free.
+           ${fb.payTo ? `Digipogs go to Formbar ${fb.payTo.type} ${fb.payTo.id}.` : 'Paying is off until POOL_ID (or OWNER_ID) is set in .env.'}${fb.freePlayers.length ? ` Free to play: ${fb.freePlayers.join(', ')}.` : ''}
+  Entry: ${entryText(accounts.price())}${accounts.changed ? ` (set in the admin panel; .env and formbar.json say ${entryText(accounts.base)})` : ''}.${accounts.cfg.entryFee && !fb.payTo ? ' Until POOL_ID is set, only this PC can play.' : ''} This PC always plays free.
 `);
   }).catch((e) => {
     console.error(e.code === 'EADDRINUSE' ? `\n  Port ${port} is already in use. Is the host already running?\n  Otherwise pick another port: node server.js ${port + 1}\n` : e);

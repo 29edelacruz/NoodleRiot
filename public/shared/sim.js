@@ -122,6 +122,7 @@
         inv: 0, respawn: 0, prev: 0, hazardCd: 0, propCd: 0,
         lastHitBy: null, lastHitT: -999, rewind: 0, hist: [],
         kos: 0, dealt: 0, falls: 0,
+        noGrab: 0, // ticks before they can pick something up again
         ch: 0, // the owner's cheats (NR.CHEAT bits); see owner.js
         bp: 0, sahur: 0 // bat pieces collected, and ticks left as Tung Tung Tung Sahur
       };
@@ -221,6 +222,7 @@
       if (f.hazardCd > 0) f.hazardCd--;
       if (f.propCd > 0) f.propCd--;
       if (f.cd > 0) f.cd--;
+      if (f.noGrab > 0) f.noGrab--;
       if (f.kickback > 0) f.kickback--;
       if (f.comboT > 0 && --f.comboT === 0) f.combo = 0;
       if (f.atk && ++f.atkT >= NR.swingLength(NR.WEAPONS[f.atk])) f.atk = null;
@@ -972,6 +974,7 @@
     }
 
     pickUp(f) {
+      if (f.noGrab > 0) return false; // just disarmed by the owner
       const it = this.nearestItem(f, 62);
       if (!it) return false;
       f.weapon = it.k; f.ammo = it.ammo; f.fuse = it.fuse; f.cd = 6;
@@ -1330,6 +1333,36 @@
       f.stun = 3 * C.TICK; f.atk = null; f.abuf = 0; f.jbuf = 0;
       Body.setVelocity(f.body, { x: 0, y: Math.max(0, f.body.velocity.y) });
       this.emit('spawn', { id: f.id, x: f.body.position.x, y: f.body.position.y });
+    }
+
+    /** Owner only: what they hold flies out of their hands, too far to grab straight back. */
+    disarm(f) {
+      if (!f || f.st >= ST.DEAD || !f.weapon || f.sahur) return;
+      const n = this.items.length;
+      this.throwWeapon(f, 'drop');
+      f.noGrab = 45;
+      const it = this.items[n]; // none if it was balls that are elsewhere
+      if (it) Body.setVelocity(it.body, { x: (this.rand() < 0.5 ? -1 : 1) * (7 + this.rand() * 5), y: -17 });
+    }
+
+    /** Owner only: a random weapon in someone's hands, if they are empty. */
+    arm(f) { if (f && !f.weapon) this.give(f, this.pickWeapon(true)); }
+
+    /** Owner only: nothing can hurt them for ten seconds. */
+    protect(f) {
+      if (!f || f.st >= ST.DEAD) return;
+      f.inv = 10 * C.TICK;
+      this.emit('spawn', { id: f.id, x: f.body.position.x, y: f.body.position.y });
+    }
+
+    /** Owner only: bring someone to where `to` is. */
+    bring(f, to) {
+      if (!f || !to || f === to || f.st >= ST.DEAD || to.st >= ST.DEAD) return;
+      const p = to.body.position;
+      Body.setPosition(f.body, { x: p.x, y: p.y - 4 });
+      Body.setVelocity(f.body, { x: 0, y: 0 });
+      f.hist = [];
+      this.emit('spawn', { id: f.id, x: p.x, y: p.y });
     }
 
     /** Owner only: a shower of weapons. */

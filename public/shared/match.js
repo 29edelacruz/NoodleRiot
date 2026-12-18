@@ -131,10 +131,13 @@
       if (f) f.ch = this.cheats[id];
     }
 
-    /** The owner's buttons, in the round being played. `target` is a fighter id. */
-    ownerAction(op, target, weapon) {
+    /**
+     * The owner's buttons, in the round being played. `target` is a fighter id; `me` is the
+     * owner's own, whom the buttons for everyone else leave alone.
+     */
+    ownerAction(op, target, weapon, me = null) {
       if (this.done) return;
-      const sim = this.sim, f = sim.fighter(target);
+      const sim = this.sim, f = sim.fighter(target), others = sim.fighters.filter((o) => o.id !== me);
       switch (op) {
         case 'give': sim.give(f, weapon); break;
         case 'heal': sim.heal(f); break;
@@ -142,6 +145,14 @@
         case 'smite': sim.smite(f); break;
         case 'launch': sim.launch(f); break;
         case 'freeze': sim.freeze(f); break;
+        case 'disarm': sim.disarm(f); break;
+        case 'arm': sim.arm(f); break;
+        case 'protect': sim.protect(f); break;
+        case 'bring': sim.bring(f, sim.fighter(me)); break;
+        case 'launchall': for (const o of others) sim.launch(o); break;
+        case 'freezeall': for (const o of others) sim.freeze(o); break;
+        case 'disarmall': for (const o of others) sim.disarm(o); break;
+        case 'armall': for (const o of sim.fighters) sim.arm(o); break;
         case 'rain': sim.rain(); break;
         case 'win': sim.winRound(f); break;
         case 'sahur': if (f && !f.sahur) sim.becomeSahur(f, NR.SAHUR.FOREVER); break; // until the round ends

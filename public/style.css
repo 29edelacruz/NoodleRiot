@@ -62,7 +62,7 @@ code { font: 600 16px ui-monospace, Consolas, monospace; background: var(--ink-3
 #ui :focus-visible:not(.menu *), body.pad #ui :focus:not(.menu *) { outline: 3px solid var(--yellow); outline-offset: 3px; }
 .back { background: none; border: 0; color: var(--dim); font: 700 17px var(--body); cursor: pointer; padding: 0; margin-bottom: 18px; }
 .back:hover { color: var(--link); }
-input[type=text], input[type=number] { background: var(--ink-2); border: 2px solid var(--line); border-radius: 3px; padding: 8px 12px; font-size: 20px; width: 100%; }
+input[type=text], input[type=number], #ui input[type=password] { background: var(--ink-2); border: 2px solid var(--line); border-radius: 3px; padding: 8px 12px; font-size: 20px; width: 100%; }
 input:focus { border-color: var(--yellow); outline: none; }
 label.field { display: block; margin-bottom: 14px; }
 label.field span { display: block; font-weight: 700; font-size: 15px; color: var(--dim); margin-bottom: 4px; }
@@ -294,6 +294,18 @@ body.playing.touchpause:not(.inmenu) #touch-pause { display: flex; }
 .admin-row b { font: 19px/1.1 var(--display); }
 .admin-row small { display: block; color: var(--dim); font-size: 15px; overflow-wrap: anywhere; }
 .admin-row .row { gap: 6px; }
+.admin-row .row.grow { flex: 1 1 100%; }
+.admin-row .row.grow input { flex: 1 1 200px; min-width: 0; }
+.admin-tabs { margin: 14px 0 6px; }
+input.num { width: 190px; }
+.price-row { align-items: flex-start; gap: 18px; }
+.price-row .field { margin: 0 0 10px; }
+.price-row small, p.fine { color: var(--dim); font-size: 15px; }
+.price-row small { display: block; }
+.admin-log { display: grid; gap: 3px; font-size: 15px; max-height: 340px; overflow-y: auto; background: var(--ink-2); padding: 10px 14px; }
+.admin-log > div { display: flex; gap: 12px; }
+.admin-log time { color: var(--dim); flex: 0 0 72px; }
+.admin-log span { overflow-wrap: anywhere; min-width: 0; }
 .tag-you { font: 700 12px var(--body); letter-spacing: .08em; text-transform: uppercase; background: var(--yellow); color: var(--on); padding: 1px 6px; border-radius: 2px; margin-left: 8px; vertical-align: 3px; }
 .tag-you.tag-warn { background: var(--red); color: #fff; }
 select { background: var(--ink-2); border: 2px solid var(--line); border-radius: 3px; padding: 4px 6px; font: 700 15px var(--body); cursor: pointer; }

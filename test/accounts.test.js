@@ -16,7 +16,7 @@ const { startServer } = require('../server.js');
 const formbar = require('../formbar.js');
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const OWNER = 7;
+const OWNER = 7, POOL = 76;
 
 // ------------------------------------------------------------- fake Formbar
 
@@ -52,10 +52,10 @@ async function fakeFormbar() {
         if (d.from.id !== u.id || d.from.type !== 'user') return out(403, { success: false, error: { message: 'Not your account' } });
         if (!/^\d{4,6}$/.test(d.from.pin)) return out(400, { success: false, error: { message: 'PIN required' } });
         if (d.from.pin !== u.pin) return out(401, { success: false, error: { message: 'Invalid PIN' } });
-        if (d.to.id !== OWNER) return out(404, { success: false, error: { message: 'User not found' } });
+        if (d.to.type === 'pool' ? d.to.id !== POOL : d.to.id !== OWNER) return out(404, { success: false, error: { message: 'User not found' } });
         if (u.digipogs < n) return out(403, { success: false, error: { message: 'Insufficient digipogs' } });
         u.digipogs -= n;
-        const x = { id: exchanges.length + 1, status: 'completed', from: { id: u.id, type: 'user', offer: { 0: n } }, to: { id: OWNER, type: 'user', request: {} }, reason: d.reason };
+        const x = { id: exchanges.length + 1, status: 'completed', from: { id: u.id, type: 'user', offer: { 0: n } }, to: { id: d.to.id, type: d.to.type, request: {} }, reason: d.reason };
         exchanges.push(x);
         out(200, { success: true, data: { exchangeId: x.id } });
       });
@@ -80,7 +80,7 @@ async function setup(o = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nr-accounts-'));
   const srv = await startServer(0, {
     accounts: path.join(dir, 'accounts.json'), holdMs: o.holdMs,
-    formbar: { clientUrl: fb.url, apiUrl: fb.url, ownerId: o.ownerId === undefined ? OWNER : o.ownerId, coinsPerDigipog: 10, packs: [5, 10, 50], entryFee: o.entryFee || 0, entryHours: o.entryHours || 0, freePlayers: o.freePlayers || [] }
+    formbar: { clientUrl: fb.url, apiUrl: fb.url, ownerId: o.ownerId === undefined ? OWNER : o.ownerId, poolId: o.poolId, coinsPerDigipog: 10, packs: [5, 10, 50], entryFee: o.entryFee || 0, entryHours: o.entryHours || 0, freePlayers: o.freePlayers || [], adminPlayers: o.adminPlayers || [] }
   });
   const base = `http://127.0.0.1:${srv.port}`;
   return { fb, srv, base, dir, url: `ws://127.0.0.1:${srv.port}/play`, close: () => { srv.close(); fb.close(); } };
@@ -96,8 +96,8 @@ async function logIn(base, who) {
 const me = (base, cookie) => fetch(`${base}/api/me`, { headers: cookie ? { cookie } : {} }).then((r) => r.json());
 const buy = (base, cookie, body) => fetch(`${base}/api/buy-coins`, { method: 'POST', headers: { cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
 
-function client(url, hello, cookie) {
-  const ws = new WebSocket(url, cookie ? { headers: { cookie } } : {}), msgs = [];
+function client(url, hello, cookie, headers = {}) {
+  const ws = new WebSocket(url, { headers: cookie ? { cookie, ...headers } : headers }), msgs = [];
   const c = {
     ws, msgs, closed: false,
     send: (o) => ws.readyState === 1 && ws.send(JSON.stringify(o)),
@@ -121,6 +121,12 @@ test('formbar.json is checked, and anything wrong falls back to the defaults', (
   assert.equal(c.coinsPerDigipog, formbar.DEFAULTS.coinsPerDigipog);
   assert.deepEqual(c.packs, [10, 50]);
   assert.equal(formbar.cleanConfig({ ownerId: null }).ownerId, null);
+  assert.deepEqual(formbar.cleanConfig({ ownerId: 42 }).payTo, { id: 42, type: 'user' });
+  assert.deepEqual(formbar.cleanConfig({ ownerId: 42, poolId: '76' }).payTo, { id: 76, type: 'pool' }, 'a pool wins over a user');
+  for (const poolId of ['76x', 0, -1, 7.5]) assert.equal(formbar.cleanConfig({ ownerId: 42, poolId }).payTo, null, `pool ${poolId}: nobody is paid, rather than someone else`);
+  assert.equal(formbar.cleanConfig({}).payTo, null);
+  assert.deepEqual(formbar.loadConfig(path.join(__dirname, '..', 'formbar.json'), { OWNER_ID: '142' }).payTo, { id: 76, type: 'pool' }, 'this game: pool 76, also with an older .env');
+  assert.deepEqual([formbar.cleanConfig({ entryPer: 'Match' }).entryPer, formbar.cleanConfig({ entryPer: 'x' }).entryPer, formbar.cleanConfig({}).entryPer], ['match', 'time', 'time']);
   assert.equal(formbar.cleanConfig({ apiUrl: 'javascript:alert(1)' }).apiUrl, formbar.DEFAULTS.apiUrl);
   assert.equal(c.entryFee, 10, 'playing costs 10 digipogs unless set');
   assert.equal(c.entryHours, 0, 'paid once, for good, unless set');
@@ -128,6 +134,10 @@ test('formbar.json is checked, and anything wrong falls back to the defaults', (
   assert.equal(formbar.cleanConfig({ entryFee: -5, entryHours: 'x' }).entryFee, 10);
   assert.deepEqual(formbar.cleanConfig({ freePlayers: [142, '100', 'x', -1, 142] }).freePlayers, [142, 100], 'free players: ids only, once each');
   assert.deepEqual(formbar.cleanConfig({}).freePlayers, []);
+  assert.deepEqual(formbar.cleanConfig({ adminPlayers: ['142', 0, 'x', 142] }).adminPlayers, [142], 'admins: the same');
+  assert.deepEqual(formbar.cleanConfig({}).adminPlayers, [], 'nobody unless set');
+  assert.deepEqual(formbar.loadConfig(path.join(__dirname, '..', 'formbar.json'), {}).adminPlayers, [142], 'this game: Formbar user 142');
+  assert.deepEqual(formbar.loadConfig(path.join(__dirname, '..', 'formbar.json'), { ADMIN_PLAYERS: '5, 6' }).adminPlayers, [5, 6]);
 });
 
 test('.env: read line by line; the real environment wins; it picks the Formbar server', () => {
@@ -161,7 +171,7 @@ test('pay to play: the game, its scripts and online play only after paying 10 di
   // Through a tunnel, so the server sees someone else, not its own PC.
   const away = (cookie) => ({ 'x-forwarded-for': '10.0.0.5', ...(cookie ? { cookie } : {}) });
   const get = (p, cookie) => fetch(t.base + p, { headers: away(cookie), redirect: 'manual' });
-  const pay = (cookie, pin) => fetch(`${t.base}/api/pay-entry`, { method: 'POST', headers: { ...away(cookie), 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }) }).then((r) => r.json());
+  const pay = (cookie, pin, fee = 10, hours = 0) => fetch(`${t.base}/api/pay-entry`, { method: 'POST', headers: { ...away(cookie), 'Content-Type': 'application/json' }, body: JSON.stringify({ pin, fee, hours, per: 'time' }) }).then((r) => r.json());
   const page = async (p, cookie) => (await get(p, cookie)).text();
   try {
     // Not logged in: the pay page in place of the game, and no game scripts.
@@ -235,8 +245,153 @@ test('pay to play: a time-limited entry runs out, and no owner set means nobody 
   assert.ok(a.paidUntil(5) > Date.now());
   const none = new Accounts({ config: { ownerId: null, entryFee: 10 } });
   assert.equal(none.entry(null).ready, false);
-  assert.match(none.entry(null).why, /ownerId|Formbar user id/);
+  assert.match(none.entry(null).why, /POOL_ID/);
   assert.equal(new Accounts({ config: { entryFee: 0 } }).mayPlay({ headers: {} }), true, 'free: everyone plays');
+});
+
+test('an admin changes the entry fee and hours: for new payments, and kept through a restart', { timeout: 20000 }, async () => {
+  const { Accounts } = require('../accounts.js');
+  const t = await setup({ entryFee: 10, entryHours: 12, adminPlayers: [12] });
+  const away = (cookie) => ({ 'x-forwarded-for': '10.0.0.5', cookie });
+  const pay = (cookie, body) => fetch(`${t.base}/api/pay-entry`, { method: 'POST', headers: { ...away(cookie), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+  const hoursLeft = (id, acc = t.srv.accounts) => (acc.paidUntil(id) - Date.now()) / 36e5;
+  const reload = (config = {}) => new Accounts({ file: path.join(t.dir, 'accounts.json'), config: { ownerId: OWNER, entryFee: 10, entryHours: 12, ...config } });
+  try {
+    const ann = await logIn(t.base, 'ann'), bob = client(t.url, { name: 'Bob', cid: 'bob-browser' }, await logIn(t.base, 'bob'));
+    assert.equal((await bob.until('welcome')).admin, true);
+    const set = async (o) => { const at = bob.msgs.length; bob.send({ t: 'adm', op: 'entry', per: 'time', ...o }); return (await bob.until('adm', 3000, at)).entry; };
+
+    assert.deepEqual(await set({ fee: 25, hours: 3 }), { fee: 25, hours: 3, per: 'time', base: { fee: 10, hours: 12, per: 'time' }, changed: true, ready: true });
+    for (const bad of [{ fee: -1, hours: 3 }, { fee: 2.5, hours: 3 }, { fee: '5', hours: 3 }, { fee: 5 }, { hours: 5 }, { fee: 5, hours: -1 }, { fee: 5, hours: 9999 }, { fee: 5, hours: null }, { fee: 1e9, hours: 1 }, { fee: 5, hours: 1, per: 'minute' }, { fee: 5, hours: 1, per: undefined }, {}]) {
+      const e = await set(bad); assert.deepEqual([e.fee, e.hours], [25, 3], JSON.stringify(bad));
+    }
+    assert.deepEqual(await me(t.base, ann).then((d) => [d.entry.fee, d.entry.hours]), [25, 3], 'the pay page is told');
+
+    // Ann's page still shows the old price: nothing is taken.
+    for (const old of [{ fee: 10, hours: 12, per: 'time' }, { fee: 25, hours: 12, per: 'time' }, { fee: 25, hours: 3, per: 'match' }, {}]) {
+      const r = await pay(ann, { pin: '1234', ...old });
+      assert.deepEqual([r.ok, r.changed], [false, true]);
+    }
+    assert.equal(t.fb.users.ann.digipogs, 500);
+    assert.equal((await pay(ann, { pin: '1234', fee: 25, hours: 3, per: 'time' })).ok, true);
+    assert.equal(t.fb.users.ann.digipogs, 475, 'the new price');
+    assert.ok(Math.abs(hoursLeft(11) - 3) < 0.1);
+
+    // What Ann paid for stays hers, whatever the hours become.
+    await set({ fee: 25, hours: 1 }); assert.ok(Math.abs(hoursLeft(11) - 3) < 0.1, 'not shortened');
+    await set({ fee: 25, hours: 0 }); assert.ok(Math.abs(hoursLeft(11) - 3) < 0.1, 'nor made endless');
+    t.srv.accounts.user(50).entries.push({ at: Date.now(), digipogs: 10, exchange: 'old' });
+    assert.ok(Math.abs(hoursLeft(50) - 12) < 0.1, 'entries from before this go by the server settings');
+
+    // Kept through a restart, over formbar.json and .env, until set back.
+    let again = reload();
+    assert.deepEqual([again.cfg.entryFee, again.cfg.entryHours, again.base.fee], [25, 0, 10]);
+    assert.ok(Math.abs(hoursLeft(11, again) - 3) < 0.1);
+    assert.equal((await set({ fee: 0, hours: 0 })).fee, 0);
+    assert.equal(t.srv.accounts.mayPlay({ headers: {} }), true, 'free for everyone');
+    assert.equal((await set({ reset: true })).changed, false);
+    again = reload({ entryFee: 7 });
+    assert.equal(again.cfg.entryFee, 7, 'back to following the settings');
+
+    const guest = client(t.url, { name: 'Guest', cid: 'guest-browser' });
+    await guest.until('welcome'); guest.send({ t: 'adm', op: 'entry', fee: 0, hours: 0 }); await wait(150);
+    assert.equal(t.srv.accounts.cfg.entryFee, 10, 'not from anyone else');
+  } finally { t.close(); }
+});
+
+test('digipogs go to the pool, for playing and for coins', { timeout: 15000 }, async () => {
+  const t = await setup({ entryFee: 10, poolId: POOL });
+  try {
+    const ann = await logIn(t.base, 'ann'), d = await me(t.base, ann);
+    assert.match(d.entry.to, /pool \(number 76\)/); assert.match(d.offer.to, /pool/);
+    const r = await fetch(`${t.base}/api/pay-entry`, { method: 'POST', headers: { cookie: ann, 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: '1234', fee: 10, hours: 0, per: 'time' }) }).then((x) => x.json());
+    assert.equal(r.ok, true, r.msg);
+    assert.equal((await buy(t.base, ann, { digipogs: 5, pin: '1234' })).ok, true);
+    assert.deepEqual(t.fb.exchanges.map((x) => [x.to.id, x.to.type]), [[POOL, 'pool'], [POOL, 'pool']], 'none to the owner');
+    // A pool Formbar does not know: refused, nothing taken.
+    const real = t.srv.accounts.cfg.payTo; t.srv.accounts.cfg.payTo = { id: POOL + 1, type: 'pool' };
+    assert.match((await buy(t.base, ann, { digipogs: 5, pin: '1234' })).msg, /POOL_ID/);
+    t.srv.accounts.cfg.payTo = real;
+    assert.equal(t.fb.users.ann.digipogs, 485);
+  } finally { t.close(); }
+});
+
+test('pay per match: each online match uses one up; without one you watch', { timeout: 30000 }, async () => {
+  const t = await setup({ entryFee: 10, adminPlayers: [12], poolId: POOL });
+  const from = (n, cookie) => ({ 'x-forwarded-for': `10.0.0.${n}`, ...(cookie ? { cookie } : {}) });
+  const pay = (cookie, o) => fetch(`${t.base}/api/pay-entry`, { method: 'POST', headers: { ...from(5, cookie), 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: '1234', fee: 4, hours: 0, per: 'match', count: 1, ...o }) }).then((r) => r.json());
+  const game = async (cookie) => (await fetch(`${t.base}/shared/sim.js`, { headers: from(5, cookie) })).status === 200;
+  const acc = t.srv.accounts;
+  try {
+    const annCookie = await logIn(t.base, 'ann'), bob = client(t.url, { name: 'Bob', cid: 'bob-browser' }, await logIn(t.base, 'bob'), from(6));
+    await bob.until('welcome');
+    assert.deepEqual([bob.last('pass').free, bob.last('pass').must], [true, false], 'admins play free');
+    bob.send({ t: 'adm', op: 'entry', fee: 4, hours: 0, per: 'match' }); await wait(150);
+    assert.deepEqual(acc.price(), { fee: 4, hours: 0, per: 'match' });
+
+    // Paying: for whole matches, at the price shown.
+    assert.equal(await game(annCookie), false);
+    for (const bad of [{ count: 0 }, { count: -2 }, { count: 1.5 }, { count: '3' }, { count: 101 }, { count: undefined }, { per: 'time' }, { fee: 1 }]) assert.equal((await pay(annCookie, bad)).ok, false, JSON.stringify(bad));
+    assert.equal(t.fb.users.ann.digipogs, 500, 'nothing taken');
+    const r = await pay(annCookie, { count: 3 });
+    assert.equal(r.ok, true, r.msg);
+    assert.equal(t.fb.users.ann.digipogs, 488); assert.equal(acc.matchesLeft(11), 3);
+    assert.equal(await game(annCookie), true, 'in');
+    assert.equal(t.fb.exchanges.at(-1).to.type, 'pool');
+
+    const ann = client(t.url, { name: 'Ann', cid: 'ann-browser' }, annCookie, from(5));
+    await ann.until('welcome');
+    assert.deepEqual([ann.last('pass').left, ann.last('pass').must], [3, false]);
+    bob.send({ t: 'create', size: 2 }); const id = (await bob.until('entered')).id, lobby = t.srv.hall.lobbies.get(id);
+    ann.send({ t: 'enter', id }); await ann.until('entered');
+    const start = async () => { bob.send({ t: 'start' }); await wait(200); }, stop = async () => { bob.send({ t: 'stop' }); await wait(200); };
+
+    // Stopped straight away: given back. Later on: used.
+    await start(); assert.ok(lobby.match); assert.equal(acc.matchesLeft(11), 2);
+    assert.equal(ann.last('pass').left, 2, 'she is told');
+    await stop(); assert.equal(acc.matchesLeft(11), 3, 'given back');
+    await start(); lobby.match.sim.tick = 31 * 60; await stop();
+    assert.equal(acc.matchesLeft(11), 2, 'used');
+    // An error in the game is never the player's loss.
+    const log = console.error; console.error = () => {};
+    await start(); lobby.match.sim.tick = 31 * 60; lobby.match.step = () => { throw new Error('test'); }; await wait(150); console.error = log;
+    assert.ok(!lobby.match); assert.equal(acc.matchesLeft(11), 2);
+
+    // Her last match: she can still reload the page during it, but not after.
+    acc.addMatches(11, -1); await start();
+    assert.equal(acc.matchesLeft(11), 0);
+    assert.equal(await game(annCookie), true, 'still in it');
+    lobby.match.sim.tick = 31 * 60; await stop();
+    assert.equal(await game(annCookie), false);
+
+    // None left: she keeps her slot and watches, and one fighter is not a match.
+    assert.equal(ann.last('pass').must, true);
+    assert.equal(ann.last('lobby').slots.find((s) => s && s.name === 'Ann').pay, true);
+    await start(); assert.ok(!lobby.match);
+    bob.send({ t: 'setup', size: 3, slot: 2, bot: 'easy' }); await wait(150);
+    await start(); assert.ok(lobby.match);
+    assert.ok(!lobby.match.roster.some((q) => q.name === 'Ann'), 'not fighting');
+    assert.match(ann.last('notice').msg, /no matches left/);
+
+    // She pays while watching, and is in the next one.
+    assert.equal((await pay(annCookie, { count: 1 })).ok, true); await wait(150);
+    assert.deepEqual([ann.last('pass').left, ann.last('pass').must], [1, false]);
+    await stop(); await start();
+    assert.ok(lobby.match.roster.some((q) => q.name === 'Ann'));
+    await stop(); assert.equal(acc.matchesLeft(11), 1);
+
+    // Back to hours: what she paid for is still good, and restarts keep it.
+    bob.send({ t: 'adm', op: 'entry', fee: 10, hours: 5, per: 'time' }); await wait(150);
+    assert.equal(await game(annCookie), true);
+    acc.flush();
+    const again = new (require('../accounts.js').Accounts)({ file: path.join(t.dir, 'accounts.json'), config: { ownerId: OWNER, entryFee: 10 } });
+    assert.equal(again.matchesLeft(11), 1);
+    assert.equal(again.paidUntil(11), 0, 'matches are not hours');
+    // A free game uses none up.
+    bob.send({ t: 'adm', op: 'entry', fee: 0, hours: 0, per: 'time' }); await wait(150);
+    await start(); lobby.match.sim.tick = 31 * 60; await stop();
+    assert.equal(acc.matchesLeft(11), 1);
+  } finally { t.close(); }
 });
 
 test('coins for a match: only against other people, and capped', () => {
@@ -343,7 +498,7 @@ test('no buying until the owner sets ownerId; a run-out login asks to log in aga
     assert.match((await buy(t.base, ann, { digipogs: 10, pin: '1234' })).msg, /not set up/);
     assert.equal(t.fb.exchanges.length, 0);
 
-    t.srv.accounts.cfg.ownerId = OWNER;
+    t.srv.accounts.cfg.payTo = { id: OWNER, type: 'user' };
     t.srv.accounts.tokens.clear(); // as after a restart
     const again = await buy(t.base, ann, { digipogs: 10, pin: '1234' });
     assert.equal(again.login, true);
@@ -352,6 +507,67 @@ test('no buying until the owner sets ownerId; a run-out login asks to log in aga
 });
 
 // ------------------------------------------------------------------ earning
+
+test('a Formbar user in adminPlayers is always admin: free, past bans and locks, by login only', { timeout: 20000 }, async () => {
+  const t = await setup({ entryFee: 10, adminPlayers: [11] });
+  const away = { 'x-forwarded-for': '203.0.113.9' }; // not on the server's own PC, so the entry fee counts
+  const adm = async (c, o) => { const at = c.msgs.length; c.send({ t: 'adm', ...o }); return c.until('adm', 3000, at); };
+  try {
+    const annCookie = await logIn(t.base, 'ann'), bobCookie = await logIn(t.base, 'bob');
+    assert.equal((await me(t.base, annCookie)).account.admin, true);
+    assert.equal((await me(t.base, bobCookie)).account.admin, undefined, 'nobody else');
+    assert.equal((await me(t.base, annCookie)).entry.paid, true, 'plays free');
+
+    const ann = client(t.url, { name: 'Ann', cid: 'ann-browser' }, annCookie, away);
+    assert.equal((await ann.until('welcome')).admin, true, 'admin without the owner key');
+    const fake = client(t.url, { name: 'Fake', cid: 'fake-browser', admin: true, account: { id: 11 }, id: 11 });
+    assert.equal((await fake.until('welcome')).admin, false, 'saying so does not make it so');
+    const other = client(t.url, { name: 'Ann2', cid: 'other-page' }, annCookie, { origin: 'http://127.0.0.1:1' });
+    assert.equal((await other.until('welcome')).admin, false, 'nor does another page using their login');
+    other.send({ t: 'owner', key: 'x' });
+    assert.equal((await other.until('owner')).ok, false);
+    const own = client(t.url, { name: 'Ann3', cid: 'own-page' }, annCookie, { origin: t.base });
+    assert.equal((await own.until('welcome')).admin, true, 'the game’s own page is fine');
+
+    // A ban and a lock keep others out, not them.
+    await adm(ann, { op: 'lock', on: true });
+    t.srv.hall.bans.add({ ip: '203.0.113.9', cid: 'ann-browser', name: 'Ann' }, 0, 'test');
+    const again = client(t.url, { name: 'Ann', cid: 'ann-browser' }, annCookie, away);
+    assert.equal((await again.until('welcome')).admin, true);
+    const late = client(t.url, { name: 'Late', cid: 'late-browser' });
+    assert.match((await late.until('error')).msg, /not letting anyone new/);
+    await adm(ann, { op: 'lock', on: false });
+
+    // Letting someone play free, and stopping it.
+    const bobPlays = async () => { const b = client(t.url, { name: 'Bob', cid: 'bob-browser' }, bobCookie, { 'x-forwarded-for': '203.0.113.20' }); for (let i = 0; i < 100; i++) { if (b.last('welcome')) return b; if (b.last('error')) return null; await wait(20); } throw new Error('no answer'); };
+    assert.equal(await bobPlays(), null, 'Bob has not paid');
+    let view = await adm(ann, { op: 'free', fb: 12, on: true });
+    assert.equal(view.accounts.find((a) => a.id === 12).pass, 'free');
+    assert.equal(view.accounts.find((a) => a.id === 11).pass, 'admin');
+    const bob = await bobPlays();
+    assert.ok(bob, 'let in');
+
+    // Coins: given, taken, never below zero, nothing silly.
+    view = await adm(ann, { op: 'coins', fb: 12, n: 250 });
+    assert.equal(view.accounts.find((a) => a.id === 12).coins, 250);
+    assert.equal((await bob.until('coins')).coins, 250, 'Bob is told');
+    for (const n of [1e9, 'lots', null, NaN]) await adm(ann, { op: 'coins', fb: 12, n });
+    await adm(ann, { op: 'coins', fb: 999, n: 5 }); await adm(ann, { op: 'coins', fb: '__proto__', n: 5 });
+    view = await adm(ann, { op: 'coins', fb: 12, n: -300 });
+    assert.equal(view.accounts.find((a) => a.id === 12).coins, 0);
+    assert.equal(view.accounts.length, 2, 'no accounts made up');
+    assert.ok(view.log.some((l) => /gave 250 coins to Bob/.test(l.msg)), 'in the log');
+
+    // None of it from anyone else.
+    bob.send({ t: 'adm', op: 'coins', fb: 12, n: 500 }); bob.send({ t: 'adm', op: 'free', fb: 12, on: true }); await wait(150);
+    assert.equal(t.srv.accounts.view(12).coins, 0);
+    assert.equal(bob.last('adm'), undefined);
+
+    await adm(ann, { op: 'free', fb: 12, on: false });
+    assert.equal(await bobPlays(), null, 'and has to pay again');
+    assert.equal(t.fb.exchanges.length, 0, 'no digipogs moved');
+  } finally { t.close(); }
+});
 
 test('logged-in players earn coins for online matches against people', { timeout: 20000 }, async () => {
   const t = await setup();

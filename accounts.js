@@ -11,7 +11,8 @@
  *   GET  /login           off to Formbar to log in; Formbar sends the browser back here
  *   GET  /logout
  *   GET  /api/me          who this browser is logged in as, their coins, what is on offer
- *   POST /api/pay-entry   { pin }: pay the entry fee (formbar.json's entryFee) to play
+ *   POST /api/pay-entry   { pin, fee, hours, per, count }: pay the entry fee to play; fee, hours and per
+ *                          are what the page showed, count how many matches (if the fee is per match)
  *   POST /api/buy-coins   { digipogs, pin }: pay digipogs to the owner, get coins
  *   POST /api/shop/buy    { item }: spend coins
  *
@@ -43,22 +44,30 @@ function cookies(req) {
   return out;
 }
 
+/** Whether these can be the entry fee (whole digipogs, 0 = free), how long it lasts (hours, 0 = for good) and what it buys. */
+const goodEntry = ({ fee, hours, per }) => (per === 'time' || per === 'match') && Number.isInteger(fee) && fee >= 0 && fee <= 100000 && typeof hours === 'number' && hours >= 0 && hours <= 24 * 365;
+
 class Accounts {
   /** @param {object} o  { file: where to keep accounts (none: memory only), config: formbar.json's settings } */
   constructor(o = {}) {
     this.file = o.file || null;
     this.cfg = formbar.cleanConfig(o.config);
-    this.users = {};          // Formbar id -> { id, name, coins, earned, items, bought: [{ at, digipogs, coins, exchange }], entries: [{ at, digipogs, exchange }] }
+    this.base = { fee: this.cfg.entryFee, hours: this.cfg.entryHours, per: this.cfg.entryPer }; // as set in .env or formbar.json
+    this.changed = null;      // the same, if an admin changed them in the game; wins over those
+    this.users = {};          // Formbar id -> { id, name, coins, earned, items, bought: [{ at, digipogs, coins, exchange }], entries: [{ at, digipogs, hours or matches, exchange }], matches: paid for and not played yet, free: let in free by an admin }
     this.logins = {};         // hash of the cookie -> { id, until }
     this.tokens = new Map();  // hash of the cookie -> { token, until }: Formbar's login token, for paying
     this.busy = new Set();    // ids with a payment on its way
     this.fails = {};          // id -> times of wrong PINs
     this.listeners = [];
+    this.passListeners = [];
+    this.inMatch = () => false; // whether someone is in a match right now (server.js says)
     if (!this.file) return;
     try {
       const d = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       if (d.users && typeof d.users === 'object') this.users = d.users;
       if (d.logins && typeof d.logins === 'object') this.logins = d.logins;
+      if (d.entry && goodEntry(d.entry)) this.useEntry(d.entry);
     } catch (e) { if (e.code !== 'ENOENT') console.error(`  Could not read ${this.file}:`, e.message); }
   }
 
@@ -76,7 +85,7 @@ class Accounts {
     const now = Date.now();
     for (const k in this.logins) if (this.logins[k].until < now) delete this.logins[k];
     try {
-      fs.writeFileSync(this.file + '.tmp', JSON.stringify({ users: this.users, logins: this.logins }, null, 1));
+      fs.writeFileSync(this.file + '.tmp', JSON.stringify({ users: this.users, logins: this.logins, entry: this.changed || undefined }, null, 1));
       fs.renameSync(this.file + '.tmp', this.file); // never a half-written file
     } catch (e) { console.error(`  Could not save ${this.file}:`, e.message); }
   }
@@ -105,44 +114,108 @@ class Accounts {
   /** What the player's own page is told about them. */
   view(id) {
     const u = this.users[id];
-    return u ? { id: u.id, name: u.name, coins: u.coins, earned: u.earned, items: u.items.slice() } : null;
+    return u ? { id: u.id, name: u.name, coins: u.coins, earned: u.earned, items: u.items.slice(), ...(this.isAdmin(id) ? { admin: true } : {}) } : null;
+  }
+
+  // ---- admins
+
+  /** Whether this Formbar user is admin here (adminPlayers). The id comes from Formbar itself, at login. */
+  isAdmin(id) { return this.cfg.adminPlayers.includes(Number(id)); }
+
+  /** Let a Formbar user play without paying, or stop. They need not have logged in yet. */
+  setFree(id, on) {
+    if (!Number.isInteger(id) || id <= 0 || id > 1e9 || (!on && !this.users[id])) return false;
+    this.user(id).free = !!on;
+    this.save();
+    return true;
+  }
+
+  /** Every account, for the admin panel: the first `most` by name. `pass` says why they may play. */
+  list(most = 200) {
+    const now = Date.now();
+    return Object.values(this.users).map((u) => {
+      const until = this.paidUntil(u.id);
+      const pass = !this.cfg.entryFee ? 'everyone' : this.isAdmin(u.id) ? 'admin' : this.cfg.freePlayers.includes(Number(u.id)) ? 'list' : u.free ? 'free' : until > now ? 'paid' : this.matchesLeft(u.id) ? 'matches' : 'none';
+      return { id: u.id, name: u.name, coins: u.coins, pass, matches: this.matchesLeft(u.id), until: pass === 'paid' && Number.isFinite(until) ? until : null };
+    }).sort((a, b) => String(a.name || '~').localeCompare(String(b.name || '~')) || a.id - b.id).slice(0, most);
   }
 
   // ---- the entry fee
 
   /** Until when (ms) player `id` may play: Infinity for good, 0 if they have not paid. */
   paidUntil(id) {
-    if (!this.cfg.entryFee || this.cfg.freePlayers.includes(Number(id))) return Infinity; // free for everyone, or for them
-    const u = this.users[id], list = u && Array.isArray(u.entries) ? u.entries : [];
+    if (!this.cfg.entryFee || this.cfg.freePlayers.includes(Number(id)) || this.isAdmin(id)) return Infinity; // free for everyone, or for them
+    const u = this.users[id];
+    if (u && u.free) return Infinity; // an admin let them in
+    const list = (u && Array.isArray(u.entries) ? u.entries : []).filter((e) => !e.matches);
     if (!list.length) return 0;
-    if (!this.cfg.entryHours) return Infinity;
-    return Math.max(...list.map((e) => e.at)) + this.cfg.entryHours * 36e5;
+    // Each entry lasts as long as was promised when it was paid, whatever the hours are now.
+    // Entries from before that was written down go by the server's settings.
+    return Math.max(...list.map((e) => { const hours = e.hours === undefined ? this.base.hours : e.hours; return hours ? e.at + hours * 36e5 : Infinity; }));
   }
+
+  useEntry({ fee, hours, per }) {
+    const b = this.base;
+    this.changed = fee === b.fee && hours === b.hours && per === b.per ? null : { fee, hours, per };
+    Object.assign(this.cfg, { entryFee: fee, entryHours: hours, entryPer: per });
+  }
+
+  /** An admin sets the entry fee, how long it lasts and what it buys. Kept through restarts. False if they make no sense. */
+  setEntry(e) {
+    if (!goodEntry(e)) return false;
+    this.useEntry(e);
+    this.flush();
+    return true;
+  }
+
+  /** The price now, as { fee, hours, per }. */
+  price() { return { fee: this.cfg.entryFee, hours: this.cfg.entryHours, per: this.cfg.entryPer }; }
+
+  /** Online matches player `id` has paid for and not played yet. */
+  matchesLeft(id) { const u = this.users[id]; return (u && u.matches) || 0; }
+
+  /** Add matches, or use them up (n below 0). */
+  addMatches(id, n) {
+    const u = this.user(id);
+    u.matches = Math.max(0, (u.matches || 0) + n);
+    this.save();
+    this.passed(id);
+  }
+
+  /** Someone to be told when a player may have become able to play, or not: fn(id). */
+  onPass(fn) { this.passListeners.push(fn); }
+  passed(id) { for (const fn of this.passListeners) fn(id); }
+
+  /** Whether this player may have the game: paid up, with matches left, or in one right now (the last they paid for). */
+  mayEnter(id) { return this.paidUntil(id) > Date.now() || this.matchesLeft(id) > 0 || this.inMatch(id); }
 
   /** Whether this request may play: from a paid-up login (or the fee is 0). */
   mayPlay(req) {
     if (!this.cfg.entryFee) return true;
     const l = this.loginOf(req);
-    return !!l && this.paidUntil(l.id) > Date.now();
+    return !!l && this.mayEnter(l.id);
   }
 
   /** What the entry fee is here, and where this player stands. */
   entry(id) {
     const c = this.cfg, until = id == null ? 0 : this.paidUntil(id);
     return {
-      fee: c.entryFee, hours: c.entryHours, ready: !c.entryFee || !!c.ownerId,
-      paid: until > Date.now(), until: Number.isFinite(until) && until > Date.now() ? until : null,
-      why: !c.entryFee || c.ownerId ? null : 'Paying to play is not set up on this server yet: its owner puts their Formbar user id in formbar.json.'
+      ...this.price(), to: this.payee(), matches: id == null ? 0 : this.matchesLeft(id), ready: !c.entryFee || !!c.payTo,
+      paid: id == null ? !c.entryFee : this.mayEnter(id), until: Number.isFinite(until) && until > Date.now() ? until : null,
+      why: !c.entryFee || c.payTo ? null : 'Paying to play is not set up on this server yet: its owner sets POOL_ID in .env (or poolId in formbar.json).'
     };
   }
+
+  /** Who is paid, in words for the player. */
+  payee() { const t = this.cfg.payTo; return t && t.type === 'pool' ? `the game’s digipog pool (number ${t.id}) on Formbar` : 'the game’s owner on Formbar'; }
 
   /** What can be bought with digipogs here. */
   offer() {
     const c = this.cfg;
     return {
-      ready: !!c.ownerId, rate: c.coinsPerDigipog,
+      ready: !!c.payTo, to: this.payee(), rate: c.coinsPerDigipog,
       packs: c.packs.map((d) => ({ digipogs: d, coins: Math.floor(d * c.coinsPerDigipog) })),
-      why: c.ownerId ? null : 'Buying coins is not set up on this server yet: its owner puts their Formbar user id in formbar.json.'
+      why: c.payTo ? null : 'Buying coins is not set up on this server yet: its owner sets POOL_ID in .env (or poolId in formbar.json).'
     };
   }
 
@@ -260,13 +333,29 @@ class Accounts {
 
   /** Pay the entry fee to the owner, to play. */
   async payEntry(req, body) {
-    const l = this.loginOf(req), fee = this.cfg.entryFee;
+    const l = this.loginOf(req), { fee, hours, per } = this.price();
     if (!fee) return { ok: true, msg: 'Playing here is free.', entry: this.entry(l ? l.id : null) };
-    if (!this.cfg.ownerId) return { ok: false, msg: this.entry(null).why };
+    if (!this.cfg.payTo) return { ok: false, msg: this.entry(null).why };
     if (l && this.paidUntil(l.id) > Date.now()) return { ok: true, msg: 'You have already paid.', entry: this.entry(l.id) };
+    // Only ever charge what the player saw: an admin may have changed it since their page opened.
+    if (body.fee !== fee || body.hours !== hours || body.per !== per) return { ok: false, changed: true, msg: 'The price has just changed, so nothing was paid. Check the new one, then pay.' };
+    if (per === 'match') {
+      const n = body.count, cost = fee * n;
+      if (!Number.isInteger(n) || n < 1 || n > 100 || cost > 100000) return { ok: false, msg: 'Pick how many matches to pay for.' };
+      return this.charge(req, cost, body.pin, `Noodle Riot: ${n} ${n === 1 ? 'match' : 'matches'}`, (u, exchangeId) => {
+        if (!u.entries.some((e) => e.exchange === exchangeId)) {
+          u.entries.push({ at: Date.now(), digipogs: cost, matches: n, exchange: exchangeId });
+          this.addMatches(u.id, n);
+        }
+        this.flush();
+        console.log(`  ${u.name} paid ${cost} digipogs for ${n} matches (exchange ${exchangeId})`);
+        return { ok: true, msg: `You paid ${cost} digipogs. You have ${u.matches} ${u.matches === 1 ? 'match' : 'matches'} to play. Have fun!`, entry: this.entry(u.id), account: this.view(u.id) };
+      });
+    }
     return this.charge(req, fee, body.pin, `Noodle Riot: entry`, (u, exchangeId) => {
-      if (!u.entries.some((e) => e.exchange === exchangeId)) u.entries.push({ at: Date.now(), digipogs: fee, exchange: exchangeId });
+      if (!u.entries.some((e) => e.exchange === exchangeId)) u.entries.push({ at: Date.now(), digipogs: fee, hours, exchange: exchangeId });
       this.flush();
+      this.passed(u.id);
       console.log(`  ${u.name} paid ${fee} digipogs to play (exchange ${exchangeId})`);
       return { ok: true, msg: `You paid ${fee} digipogs. Have fun!`, entry: this.entry(u.id), account: this.view(u.id) };
     });

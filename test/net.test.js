@@ -120,6 +120,14 @@ test('two clients can join, play a match with prediction, and finish', { timeout
   } finally { srv.close(); }
 });
 
+test('server addresses: https stays https, a bare address gets the port', () => {
+  const to = (s) => NR.serverUrl(s, 3000), pub = 'wss://noodleriot.yorktechapps.com/play';
+  for (const s of [NR.PUBLIC_SERVER, NR.PUBLIC_SERVER + '/', 'noodleriot.yorktechapps.com', 'NoodleRiot.yorktechapps.com/']) assert.equal(to(s), pub, s);
+  assert.equal(to('192.168.1.20'), 'ws://192.168.1.20:3000/play');
+  assert.equal(to('http://192.168.1.20:4000/'), 'ws://192.168.1.20:4000/play');
+  assert.equal(to(' '), null);
+});
+
 test('server refuses bad input and wrong versions', { timeout: 10000 }, async () => {
   const srv = await startServer(0);
   try {

@@ -67,7 +67,7 @@
       btn(['Shop', h('small', {}, NR.app.account ? `${coinText(NR.app.account.coins)} · ${NR.app.account.name}` : 'Coins; log in with Formbar')], () => ui.show('shop'), ''),
       btn(['Settings', h('small', {}, 'Themes, controllers, keys, sound')], () => ui.show('settings'), ''),
       btn(['How to play', h('small', {}, 'Moves, weapons, stages')], () => ui.show('help'), ''),
-      NR.isOwner() ? btn(['Admin', h('small', {}, 'Owner only: cheats, kicks and bans')], () => ui.show('admin', { from: 'main' }), '') : null);
+      NR.isOwner() ? btn(['Admin', h('small', {}, 'Owner only: people, lobbies, coins and cheats')], () => NR.app.openAdmin(), '') : null);
     ui.animateLogo(logo);
     const touch = NR.touch.wanted();
     const full = touch && NR.touch.canFullscreen() ? btn(document.fullscreenElement ? 'Leave full screen' : 'Full screen', () => { NR.touch.toggleFullscreen(); setTimeout(() => ui.current === 'main' && ui.refresh(), 300); }, 'btn small') : null;
@@ -82,7 +82,7 @@
 
   S.shop = () => {
     const A = NR.app, acc = A.account, offer = A.offer;
-    const top = [back('main'), h('h2', {}, 'Shop')];
+    const top = [back('main'), adminHead('Shop')];
     const wrap = (...kids) => h('section', { class: 'screen', style: { '--w': 'min(680px, 100vw)' } }, top, kids);
     const E = NR.EARN;
     const earn = [h('h3', {}, 'Earning coins'),
@@ -121,7 +121,7 @@
       return chip;
     })) : null;
     const buying = !offer ? [] : !offer.ready ? [h('div', { class: 'note' }, h('p', {}, offer.why))]
-      : [h('p', {}, `${offer.rate} coins for each digipog. The digipogs go to the game’s owner on Formbar, and cannot be refunded.`),
+      : [h('p', {}, `${offer.rate} coins for each digipog. The digipogs go to ${offer.to}, and cannot be refunded.`),
         packs,
         h('label', { class: 'field', style: { maxWidth: '240px', marginTop: '14px' } }, h('span', {}, 'Your digipog PIN'), pin),
         h('div', { class: 'row' }, buyBtn), status,
@@ -304,13 +304,13 @@
       if (ui.current !== 'host' || !el.isConnected) return;
       el.replaceChildren(back('main'), h('h2', {}, 'Host online'));
       if (info) {
-        const name = nameField(), form = lobbyForm(), open = (create) => NR.app.connect(location.host, name.querySelector('input').value, create);
+        const name = nameField(), form = lobbyForm(), open = (create) => NR.app.connect(location.origin, name.querySelector('input').value, create);
         el.append(h('p', { class: 'lead' }, info.host ? 'The server is running on this PC. Open a lobby here, and others can open theirs.' : 'Open your own lobby. You run it; the game itself runs on the PC you opened this page from.'),
           name, form,
           h('div', { class: 'row', style: { marginTop: '22px' } }, btn('Open lobby', () => open(form.read()), 'btn go'), btn('See all lobbies', () => open())),
           h('h3', { style: { marginTop: '30px' } }, 'Invite people'));
         const row = (a, note) => h('div', { class: 'addr' }, h('code', {}, a), note ? h('span', { style: { color: 'var(--dim)' } }, note) : null);
-        if (!info.host) el.append(h('p', {}, 'Others open the same address as you, then pick your lobby:'), row(`http://${location.host}`));
+        if (!info.host) el.append(h('p', {}, 'Others open the same address as you, then pick your lobby:'), row(location.origin));
         else if (!info.ips.length) el.append(h('p', {}, 'No network found. Only this computer can join.'));
         else el.append(h('p', {}, 'On the same network, they open this address in a browser:'), ...info.ips.map((ip, i) => row(`http://${ip}:${info.port}`, i === 0 && info.ips.length > 1 ? 'most likely' : null)),
           h('p', {}, `Over the internet, they use your public IP instead, after you forward TCP port ${info.port} on your router (README.md explains).`));
@@ -365,25 +365,32 @@
 
   // ---- joining
 
+  /** A screen's title, with the way to the admin panel next to it for whoever may use it. */
+  function adminHead(title) {
+    const h2 = h('h2', {}, title);
+    return NR.isOwner() ? h('div', { class: 'row spread' }, h2, btn('Admin', () => NR.app.openAdmin(), 'btn small')) : h2;
+  }
+
   S.join = (opts = {}) => {
     const name = nameField();
     const served = NR.app.servedBy && !NR.app.servedBy.host;
-    const addr = h('input', { type: 'text', value: served ? location.host : NR.settings.lastAddr || '', placeholder: '192.168.1.20:3000', spellcheck: 'false', inputmode: 'url', autocapitalize: 'off', autocorrect: 'off', autocomplete: 'off', enterkeyhint: 'go',
+    // After a failed try, keep what was typed, to correct it.
+    const addr = h('input', { type: 'text', value: (opts.error && NR.settings.lastAddr) || NR.PUBLIC_SERVER, placeholder: NR.PUBLIC_SERVER, spellcheck: 'false', inputmode: 'url', autocapitalize: 'off', autocorrect: 'off', autocomplete: 'off', enterkeyhint: 'go',
       onkeydown: (e) => { if (e.key === 'Enter') go(); } });
     const status = h('div', {});
     const go = () => {
       const url = NR.serverUrl(addr.value, 3000);
-      if (!url) { status.replaceChildren(h('div', { class: 'note bad' }, h('p', {}, 'Type the host’s address, like 192.168.1.20:3000'))); return; }
+      if (!url) { status.replaceChildren(h('div', { class: 'note bad' }, h('p', {}, 'Type the host’s address, like https://noodleriot.yorktechapps.com or 192.168.1.20:3000'))); return; }
       NR.settings.lastAddr = addr.value.trim(); NR.saveSettings();
       status.replaceChildren(h('p', { class: 'lead' }, 'Connecting…'));
       NR.app.connect(addr.value, name.querySelector('input').value);
     };
     return h('section', { class: 'screen', style: { '--w': 'min(640px, 100vw)' } },
-      back('main'), h('h2', {}, 'Join online'),
+      back('main'), adminHead('Join online'),
       h('p', {}, served ? 'Connect to see the open lobbies. Join one, or open your own.' : 'Ask for the address of the PC running the server. It is shown there on the Host online screen and in the server window.'),
       opts.error ? h('div', { class: 'note bad' }, h('p', {}, opts.error)) : null,
       name,
-      h('label', { class: 'field' }, h('span', {}, 'Server address (port 3000 unless they said otherwise)'), addr),
+      h('label', { class: 'field' }, h('span', {}, 'Server address'), addr),
       h('div', { class: 'row' }, btn('Connect', go, 'btn go')),
       status,
       h('h3', {}, 'Not connecting?'),
@@ -402,6 +409,40 @@
     }
   };
 
+  /** Pay for online matches without leaving the lobby. The price is kept as it was shown: the server refuses if it changed. */
+  S.pay = () => {
+    const A = NR.app, P = A.pass, acc = A.account, done = () => A.closePay();
+    const wrap = (...kids) => h('section', { class: 'screen', style: { '--w': 'min(600px, 100vw)' } }, h('button', { class: 'back', onclick: sound(done), 'data-back': 'lobby' }, '‹ Back'), h('h2', {}, 'Pay for matches'), kids);
+    if (!P || !P.fee || P.per !== 'match') return wrap(h('p', {}, 'There is nothing to pay for right now.'));
+    const left = h('p', { class: 'lead' }, `${P.fee} digipog${P.fee === 1 ? '' : 's'} for each online match. You have ${P.left} left.`);
+    if (!acc) return wrap(left, h('p', {}, 'Log in with your Formbar account to pay.'), h('div', { class: 'row' }, btn('Log in with Formbar', () => { location.href = '/login'; }, 'btn go')));
+    let count = 1;
+    const status = h('div', {});
+    const say = (msg) => status.replaceChildren(h('div', { class: 'note bad' }, h('p', {}, msg)));
+    const pin = h('input', { type: 'password', inputmode: 'numeric', maxlength: 6, autocomplete: 'off', placeholder: '4–6 digits', 'aria-label': 'Digipog PIN', onkeydown: (e) => { if (e.key === 'Enter') pay(); } });
+    const payBtn = btn(`Pay ${P.fee} digipogs`, () => pay(), 'btn go');
+    const chips = h('div', { class: 'chips' }, [1, 3, 5, 10].filter((k) => k === 1 || k * P.fee <= 100000).map((k) => {
+      const chip = h('button', { class: 'chip' + (k === count ? ' on' : ''), onclick: sound(() => { count = k; payBtn.textContent = `Pay ${k * P.fee} digipogs`; for (const c of chips.children) c.classList.toggle('on', c === chip); }) }, k === 1 ? '1 match' : `${k} matches`);
+      return chip;
+    }));
+    const pay = async () => {
+      if (payBtn.disabled) return;
+      if (!/^\d{4,6}$/.test(pin.value)) { say('Type your digipog PIN: 4 to 6 digits.'); return; }
+      payBtn.disabled = true;
+      status.replaceChildren(h('p', { class: 'lead' }, 'Paying through Formbar…'));
+      const d = await A.payMatches(P, count, pin.value);
+      pin.value = ''; payBtn.disabled = false;
+      if (d.ok) { toast(d.msg, 5000); if (ui.current === 'pay') done(); return; }
+      if (d.changed) { toast(d.msg, 6000); if (ui.current === 'pay') ui.refresh(); return; }
+      say(d.msg);
+      if (d.login) status.append(h('div', { class: 'row' }, btn('Log in again', () => { location.href = '/login'; }, 'btn')));
+    };
+    return wrap(left, chips,
+      h('label', { class: 'field', style: { maxWidth: '240px', marginTop: '14px' } }, h('span', {}, 'Your digipog PIN'), pin),
+      h('div', { class: 'row' }, payBtn), status,
+      h('p', { class: 'foot' }, `The digipogs go to ${A.offer ? A.offer.to : 'the game’s owner on Formbar'} and cannot be refunded. Your PIN is passed to Formbar to make the payment and never saved.`));
+  };
+
   S.lobby = () => {
     const L = NR.app.lobby, me = NR.app.conn && NR.app.conn.id;
     if (!L) return h('section', { class: 'screen' }, h('p', { class: 'lead' }, 'Waiting for the server…'));
@@ -415,18 +456,22 @@
         slot: i, skin: s.skin, name: s.name,
         skinBtn: s.id === me ? btn('Change skin', () => ui.show('skins', { from: 'lobby', player: 0, slot: i }), 'btn small') : null,
         tags: [s.id === me ? 'You' : null, s.id === L.hostId ? 'Host' : null].filter(Boolean),
-        sub: s.away ? 'Away: coming back?' : s.id === me ? '' : pingText(s), pingId: s.id === me || s.away ? null : s.id,
+        sub: s.away ? 'Away: coming back?' : s.pay ? 'Has to pay to play' : s.id === me ? '' : pingText(s), pingId: s.id === me || s.away || s.pay ? null : s.id,
         promote: runs && s.id !== me && s.id !== L.hostId && !L.playing ? () => send({ t: 'promote', id: s.id }) : null,
         remove: runs && s.id !== me && !L.playing ? () => send({ t: 'kick', id: s.id }) : null
       }, o);
     });
-    const seated = L.slots.some((s) => s && s.id === me), n = L.slots.filter(Boolean).length;
+    const seated = L.slots.some((s) => s && s.id === me), n = L.slots.filter((s) => s && !s.pay).length;
+    const P = NR.app.pass, pays = P && P.fee && P.per === 'match' && !P.free;
     return h('section', { class: 'screen wide' },
       h('button', { class: 'back', onclick: sound(() => NR.app.leaveLobby()), 'data-back': 'leave' }, '‹ All lobbies'),
       h('div', { class: 'row spread' }, h('h2', { class: 'given' }, L.name), h('div', { class: 'row' }, NR.app.shareText ? h('code', {}, NR.app.shareText) : null, NR.app.admin ? btn('Admin', () => ui.show('admin', { from: 'lobby' }), 'btn small') : null)),
       isHost ? h('p', {}, 'You are the host: pick the slots, stage and rules, add bots, then start.')
         : boss ? h('div', { class: 'row' }, h('p', { style: { margin: 0 } }, 'You own the game, so you can run this lobby like its host.'), btn('Make me host', () => send({ t: 'promote', id: me }), 'btn small'))
           : h('p', {}, 'The host picks the slots, stage and rules, and starts the match.'),
+      pays ? h('div', { class: P.left ? 'note' : 'note bad' }, h('div', { class: 'row spread' },
+        h('p', { style: { margin: 0 } }, P.left ? `You have ${P.left} ${P.left === 1 ? 'match' : 'matches'} left. Each one you play uses one up.` : `Each match costs ${P.fee} digipog${P.fee === 1 ? '' : 's'}. You have none left, so you watch until you pay.`),
+        btn(P.left ? 'Pay for more' : 'Pay to play', () => ui.show('pay'), 'btn small'))) : null,
       !seated ? h('div', { class: 'note' }, h('p', {}, 'The lobby is full, so you are watching. You get a slot when one frees up.')) : null,
       L.watching.length ? h('p', {}, `Watching: ${L.watching.join(', ')}`) : null,
       sizePicker(L.slots.length, (size) => send({ t: 'setup', size }), runs && !L.playing, L.slots.filter((s) => s && !s.bot).length),
@@ -437,7 +482,7 @@
       rulesPicker(L.rules, (rules) => send({ t: 'setup', rules }), runs && !L.playing),
       h('div', { class: 'row start' },
         L.playing ? h('p', { class: 'lead' }, 'A match is in progress. You will see it shortly.')
-          : runs ? [btn('Start match', () => send({ t: 'start' }), 'btn go', { disabled: n < 2 || null }), n < 2 ? h('span', { style: { color: 'var(--dim)' } }, 'Needs two fighters: wait for a friend or add a bot.') : null]
+          : runs ? [btn('Start match', () => send({ t: 'start' }), 'btn go', { disabled: n < 2 || null }), n < 2 ? h('span', { style: { color: 'var(--dim)' } }, 'Needs two fighters who can play: wait for a friend or add a bot.') : null]
             : h('p', { class: 'lead' }, 'Waiting for the host to start…')));
   };
 
@@ -460,7 +505,7 @@
     h('div', { class: 'set' }, h('span', {}, 'Touch controls'), btn(NR.touch.MODES[NR.settings.touch], () => ui.show('touch', opts))),
     h('div', { class: 'set' }, h('span', {}, 'Controllers'), btn('Set up', () => ui.show('pads', opts))),
     h('div', { class: 'set' }, h('span', {}, 'Keyboard'), btn('Change keys', () => ui.show('controls', opts))),
-    h('div', { class: 'set' }, h('span', {}, 'Owner key'), btn(NR.isOwner() ? 'Signed in' : 'Enter key', () => ui.show('ownerkey', opts))));
+    h('div', { class: 'set' }, h('span', {}, 'Owner key'), btn(NR.hasOwnerKey() ? 'Signed in' : 'Enter key', () => ui.show('ownerkey', opts))));
 
   // ---- themes
 
@@ -560,15 +605,36 @@
     return h('section', { class: opts.inGame ? 'screen center' : 'screen', style: { '--w': 'min(640px, 100vw)', width: opts.inGame ? 'min(600px, 94vw)' : null } },
       back('settings', opts), h('h2', {}, 'Owner key'),
       !NR.OWNER_HASH ? h('div', { class: 'note' }, h('p', {}, 'This copy of the game has no owner yet. Its owner runs  node admin-setup.js  in the game’s folder, which makes the key.'))
-        : NR.isOwner() ? [h('p', { class: 'lead' }, 'This browser is signed in as the owner of the game.'),
+        : NR.hasOwnerKey() ? [h('p', { class: 'lead' }, 'This browser is signed in as the owner of the game.'),
           h('p', {}, 'You get the Admin panel: cheats in your own matches, and on any server running this game, removing, renaming and banning people.'),
           h('div', { class: 'row' }, btn('Open Admin', () => ui.show('admin', opts.inGame ? { inGame: true } : { from: 'main' }), 'btn go'), twice('Sign out', 'Really sign out?', out))]
-          : [h('p', {}, 'Only for the owner of the game. Paste the key from owner-key.txt; this browser remembers it.'),
+          : [NR.isOwner() ? h('div', { class: 'note' }, h('p', {}, 'You are already admin on this server through your Formbar login. The key is only needed on other servers.')) : null,
+            h('p', {}, 'Only for the owner of the game. Paste the key from owner-key.txt; this browser remembers it.'),
             h('label', { class: 'field' }, h('span', {}, 'Key'), input), status,
             h('div', { class: 'row' }, btn('Sign in', save, 'btn go'))]);
   };
 
-  /** The owner's panel: cheats, tricks in the match, the server, and everyone on it. */
+  const ADMIN_TABS = [['match', 'My match'], ['people', 'People'], ['lobbies', 'Lobbies'], ['accounts', 'Accounts'], ['server', 'Server']];
+  const drafts = {}; // what is typed or picked in the admin panel, which redraws while it is open
+
+  /** A text box or drop-down that keeps what is in it when the panel redraws. */
+  function keep(key, el) {
+    if (drafts[key] !== undefined) el.value = drafts[key];
+    for (const ev of ['input', 'change']) el.addEventListener(ev, () => { drafts[key] = el.value; });
+    el.clear = () => { delete drafts[key]; el.value = ''; };
+    return el;
+  }
+
+  /** What the panel shows, apart from what changes all the time (how long the server is up, pings). */
+  const adminKey = () => JSON.stringify(NR.app.adminData, (k, v) => (k === 'up' || k === 'rtt' ? undefined : v));
+
+  /** The server sent new lists. Redraw if they changed, but not under someone who is typing or choosing. */
+  ui.adminNews = () => {
+    const el = document.activeElement, busy = el && root.contains(el) && (el.tagName === 'SELECT' || (el.tagName === 'INPUT' && el.type !== 'range'));
+    if (!busy && ui.adminShown !== adminKey()) ui.refresh();
+  };
+
+  /** The owner's panel: cheats and tricks in the match, people, lobbies, accounts, and the server. */
   S.admin = (opts = {}) => {
     const A = NR.app, D = A.adminData, server = !!(A.conn && A.admin), target = A.cheatTarget();
     const inMatch = target !== null && target !== undefined && A.canCheat();
@@ -576,8 +642,18 @@
       A.adminSend({ op: 'list' });
       ui.adminPoll = setInterval(() => { if (ui.current !== 'admin' || !A.conn) { clearInterval(ui.adminPoll); ui.adminPoll = null; return; } A.adminSend({ op: 'list' }); }, 2000);
     }
+    ui.adminShown = adminKey();
+    if (!ui.adminTab) ui.adminTab = inMatch || !(server || A.forAdmin) ? 'match' : 'people';
+    const tab = ui.adminTab;
     const act = (what, who, said) => () => { A.ownerAct(what, who); if (said) toast(said); };
+    const tabs = h('div', { class: 'chips admin-tabs', role: 'tablist' }, ADMIN_TABS.map(([id, label]) => h('button', { class: 'chip' + (tab === id ? ' on' : ''), role: 'tab', 'aria-selected': String(tab === id),
+      onclick: sound(() => { ui.adminTab = id; ui.refresh(); root.firstChild.scrollTop = 0; }) }, label)));
+    const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+    const frame = (...kids) => h('section', { class: opts.inGame ? 'screen center' : 'screen wide', style: { '--w': 'min(860px, 100vw)', width: opts.inGame ? 'min(800px, 96vw)' : null } },
+      opts.from === 'rooms' || opts.from === 'lobby' || opts.inGame || !A.forAdmin ? back(opts.inGame ? 'pause' : opts.from || 'main') : back('main'), h('h2', {}, 'Admin'), kids);
+    if (!A.canCheat() && !A.conn) return frame(h('div', { class: 'note' }, h('p', {}, 'Only the owner of the game can use this. Log in with a Formbar account that is admin on this server, or enter the owner key in Settings.')));
 
+    if (tab === 'match') {
     const cheats = A.canCheat() ? [
       h('h3', {}, 'Cheats'),
       h('p', {}, A.mode === 'local' ? 'For the first person in this match. Nobody else can switch them on.' : 'For your own fighter. They stay on from match to match until you switch them off.'),
@@ -597,9 +673,16 @@
         h('div', { class: 'row' },
           btn('Heal me', act('heal', target, 'Healed.'), 'btn small'),
           btn('Heal everyone', act('healall', target, 'Everyone is healed.'), 'btn small'),
+          btn('Shield me', act('protect', target, 'Nothing can hurt you for 10 seconds.'), 'btn small', { title: 'No damage for 10 seconds' }),
           btn('Weapon rain', act('rain', target, 'Weapons incoming.'), 'btn small'),
           twice(lives ? 'Win the match' : 'Win this round', 'Really?', act('win', target), lives ? 'Ends the match with you as the winner' : 'Ends this round with you taking it'),
           twice('Skip round', 'Really skip?', act('skip', target), 'Ends this round with nobody winning it')),
+        h('h3', {}, 'Everyone at once'),
+        h('div', { class: 'row' },
+          btn('Launch all', act('launchall', target, 'Up they go.'), 'btn small', { title: 'Throw everyone but you into the air' }),
+          btn('Freeze all', act('freezeall', target, 'Everyone else is frozen for 3 seconds.'), 'btn small', { title: 'Everyone but you, for 3 seconds' }),
+          btn('Disarm all', act('disarmall', target, 'They dropped their weapons.'), 'btn small', { title: 'Everyone but you drops what they hold' }),
+          btn('Arm everyone', act('armall', target, 'Everyone has a weapon.'), 'btn small', { title: 'A random weapon for everyone with empty hands' })),
         h('h3', {}, 'Tung Tung Tung Sahur'),
         h('p', {}, 'Three bat pieces turn anyone into him for 15 seconds. You can skip the pieces and stay him until the round ends.'),
         h('div', { class: 'row' },
@@ -614,67 +697,139 @@
           h('div', { class: 'row' },
             btn('Launch', act('launch', r.id), 'btn small', { title: 'Throw them high into the air' }),
             btn('Freeze', act('freeze', r.id, `${r.name} is frozen for 3 seconds.`), 'btn small', { title: 'No moving, jumping or attacking for 3 seconds' }),
+            btn('Bring here', act('bring', r.id), 'btn small', { title: 'Move them to where you are' }),
+            btn('Disarm', act('disarm', r.id), 'btn small', { title: 'They drop what they hold' }),
+            btn('Arm', act('arm', r.id), 'btn small', { title: 'A random weapon, if their hands are empty' }),
+            btn('Shield', act('protect', r.id), 'btn small', { title: 'No damage for 10 seconds' }),
             btn('Heal', act('heal', r.id), 'btn small'),
             btn('Sahur', act('sahur', r.id), 'btn small', { title: 'Turn them into Tung Tung Tung Sahur until the round ends' }),
             btn('Knock out', act('smite', r.id), 'btn small'))))) : h('p', {}, 'Nobody.')
       ];
     } else if (A.canCheat()) match = h('p', { class: 'note' }, 'Weapons, healing, launching and freezing people: open Admin from the pause menu during one of your matches.');
 
-    let people = null;
-    if (A.conn && !A.admin) {
-      const why = !NR.isOwner() ? [h('p', {}, 'This browser does not have the owner key. Enter it in Settings, then come back.'), btn('Enter key', () => ui.show('ownerkey', opts), 'btn small')]
+      return frame(tabs, match, cheats);
+    }
+
+    if (A.conn && !A.admin && !A.forAdmin) {
+      const why = !NR.hasOwnerKey() ? [h('p', {}, 'You are not admin on this server. Enter the owner key, or log in with a Formbar account that is admin here.'), btn('Enter key', () => ui.show('ownerkey', opts), 'btn small')]
         : A.serverHash !== null && A.serverHash !== NR.OWNER_HASH ? [h('p', {}, 'This server runs a different copy of the game, set up with a different owner key, so it cannot tell that it is you.'),
           h('p', {}, 'Its host needs the latest version of the game with your current owner.js: push it to GitHub, and have them download it again and restart their server.')]
           : [h('p', {}, 'This server has not accepted your key yet.'), btn('Try again', () => A.signIn(), 'btn small')];
-      people = h('div', { class: 'note' }, why);
-    } else if (!A.conn) people = [h('h3', {}, 'People'), h('p', {}, 'Removing, renaming and banning people works on a server: connect with Host online or Join online, then open Admin from the lobby list or any lobby.')];
-    else if (!D) people = h('p', { class: 'lead' }, 'Asking the server…');
-    else {
-      const when = (t) => (t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'for good');
-      const mins = Math.floor(D.up / 6e4), up = mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`;
-      const say = h('input', { type: 'text', maxlength: 160, placeholder: 'A message for everyone on this server', 'aria-label': 'Message for everyone', onkeydown: (e) => { if (e.key === 'Enter') announce(); } });
-      const announce = () => { const msg = say.value.trim(); if (!msg) return; A.adminSend({ op: 'say', msg }); say.value = ''; toast('Sent to everyone.'); };
-      const lock = h('button', { class: 'toggle' + (D.locked ? ' on' : ''), role: 'switch', 'aria-checked': String(D.locked), 'aria-label': 'Lock the server',
-        onclick: sound(() => { A.adminSend({ op: 'lock', on: !D.locked }); toast(D.locked ? 'Anyone can join again.' : 'Locked: nobody new gets in.'); }) });
-      const joinBtn = (id) => (id !== D.lobby ? btn('Join', () => A.joinAsOwner(id), 'btn small', { title: 'Go into that lobby, even if it is full' }) : null);
-      people = [
-        h('h3', {}, 'Server'),
-        h('p', {}, `Up for ${up} · ${D.players.length} ${D.players.length === 1 ? 'person' : 'people'} · ${D.lobbies.length} ${D.lobbies.length === 1 ? 'lobby' : 'lobbies'} · ${D.lobbies.filter((l) => l.playing).length} fighting`),
-        h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, say, btn('Send', announce, 'btn small')),
-        h('div', { class: 'set' }, h('span', {}, 'Lock the server', h('small', { class: 'about' }, 'Nobody new can connect. People already here stay, and you can always get in.')), lock),
-        h('h3', {}, `People on this server (${D.players.length})`),
-        h('div', { class: 'admin-list' }, D.players.map((p) => {
-          const hours = h('select', { 'aria-label': `Ban ${p.name} for` }, [['1', '1 hour'], ['24', '24 hours'], ['168', '1 week'], ['0', 'For good']].map(([v, t]) => h('option', { value: v, selected: v === '24' || null }, t)));
-          return h('div', { class: 'admin-row' },
-            h('div', {}, h('b', { class: 'given' }, p.name), p.me ? h('span', { class: 'tag-you' }, 'You') : null, p.warned ? h('span', { class: 'tag-you tag-warn' }, 'Warned') : null,
-              h('small', {}, [p.lobby ? `${p.playing ? 'Fighting in' : 'In'} “${p.lobby}”` : 'Choosing a lobby', p.ip].filter(Boolean).join(' · '))),
-            p.me || p.admin ? null : h('div', { class: 'row' },
-              p.lobbyId ? joinBtn(p.lobbyId) : null,
-              p.lobby ? btn('Kick', () => A.adminSend({ op: 'kick', id: p.id }), 'btn small', { title: 'Back to the lobby list; they cannot rejoin that lobby' }) : null,
-              twice('Disconnect', 'Really?', () => A.adminSend({ op: 'drop', id: p.id }), 'Off the server, but they can come back'),
-              btn('Rename', () => ui.show('rename', { id: p.id, name: p.name, back: opts }), 'btn small', { title: 'Give them a name you choose' }),
-              p.warned ? btn('Clear warning', () => { A.adminSend({ op: 'forgive', id: p.id }); toast(`${p.name}’s warning is gone.`); }, 'btn small', { title: 'Their next inappropriate name only gets a warning, not a ban' }) : null,
-              hours, twice('Ban', 'Really ban?', () => A.adminSend({ op: 'ban', id: p.id, hours: Number(hours.value) }), 'Disconnects them and keeps them out')));
-        })),
-        h('h3', {}, `Lobbies (${D.lobbies.length})`),
-        D.lobbies.length ? h('div', { class: 'admin-list' }, D.lobbies.map((l) => h('div', { class: 'admin-row' },
+      return frame(tabs, h('div', { class: 'note' }, why));
+    }
+    if (!A.conn) return frame(tabs, h('p', { class: 'note' }, 'This part works on a server: connect with Host online or Join online, then open Admin from the lobby list or any lobby.'));
+    if (!D) return frame(tabs, h('p', { class: 'lead' }, 'Asking the server…'));
+
+    const when = (t) => (t ? new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'for good');
+    const send = (o, said) => { A.adminSend(o); if (said) toast(said); };
+    const pick = (key, label, options, first) => {
+      const el = h('select', { 'aria-label': label }, options.map(([v, t]) => h('option', { value: v }, t)));
+      if (first !== undefined) el.value = first;
+      return keep(key, el);
+    };
+    const joinBtn = (id) => (id !== D.lobby ? btn('Join', () => A.joinAsOwner(id), 'btn small', { title: 'Go into that lobby, even if it is full' }) : null);
+
+    if (tab === 'people') {
+      const row = (p) => {
+        const at = h('div', {}, h('b', { class: 'given' }, p.name), p.me ? h('span', { class: 'tag-you' }, 'You') : p.admin ? h('span', { class: 'tag-you' }, 'Admin') : null, p.warned ? h('span', { class: 'tag-you tag-warn' }, 'Warned') : null,
+          h('small', {}, [p.lobby ? `${p.playing ? 'Fighting in' : 'In'} “${p.lobby}”` : 'Choosing a lobby', p.fb ? `Formbar: ${p.formbar} (${p.fb})` : 'Not logged in', `${p.rtt || 0} ms`, p.ip].filter(Boolean).join(' · ')));
+        if (p.me || p.admin) return h('div', { class: 'admin-row' }, at);
+        const hours = pick(`ban${p.id}`, `Ban ${p.name} for`, [['1', '1 hour'], ['24', '24 hours'], ['168', '1 week'], ['0', 'For good']], '24');
+        const places = D.lobbies.filter((l) => l.id !== p.lobbyId);
+        const to = places.length ? pick(`move${p.id}`, `Move ${p.name} to`, places.map((l) => [String(l.id), l.name])) : null;
+        if (to && !to.value) to.value = String(places[0].id); // the lobby picked before has closed
+        const tell = keep(`tell${p.id}`, h('input', { type: 'text', maxlength: 160, placeholder: `A message only ${p.name} sees`, 'aria-label': `Message for ${p.name}`, onkeydown: (e) => { if (e.key === 'Enter') say(); } }));
+        const say = () => { const msg = tell.value.trim(); if (!msg) return; send({ op: 'tell', id: p.id, msg }, `Sent to ${p.name}.`); tell.clear(); };
+        return h('div', { class: 'admin-row' }, at,
+          h('div', { class: 'row' },
+            p.lobbyId ? joinBtn(p.lobbyId) : null,
+            p.lobby ? btn('Kick', () => send({ op: 'kick', id: p.id }), 'btn small', { title: 'Back to the lobby list; they cannot rejoin that lobby' }) : null,
+            twice('Disconnect', 'Really?', () => send({ op: 'drop', id: p.id }), 'Off the server, but they can come back'),
+            btn('Rename', () => ui.show('rename', { id: p.id, name: p.name, back: opts }), 'btn small', { title: 'Give them a name you choose' }),
+            p.warned ? btn('Clear warning', () => send({ op: 'forgive', id: p.id }, `${p.name}’s warning is gone.`), 'btn small', { title: 'Their next inappropriate name only gets a warning, not a ban' }) : null,
+            hours, twice('Ban', 'Really ban?', () => send({ op: 'ban', id: p.id, hours: Number(hours.value) }), 'Disconnects them and keeps them out')),
+          h('div', { class: 'row grow' }, tell, btn('Send', say, 'btn small'),
+            to ? [to, btn('Move', () => send({ op: 'move', id: p.id, lobby: Number(to.value) }, `${p.name} is on the way.`), 'btn small', { title: 'Put them in that lobby' })] : null));
+      };
+      return frame(tabs, h('h3', {}, `People on this server (${D.players.length})`), h('div', { class: 'admin-list' }, D.players.map(row)));
+    }
+
+    if (tab === 'lobbies') {
+      const row = (l) => {
+        const skill = pick(`skill${l.id}`, `Bots for ${l.name}`, Object.keys(NR.SKILLS).map((k) => [k, `${k[0].toUpperCase()}${k.slice(1)} bots`]), 'normal');
+        return h('div', { class: 'admin-row' },
           h('div', {}, h('b', { class: 'given' }, l.name), l.id === D.lobby ? h('span', { class: 'tag-you' }, 'You are here') : null,
-            h('small', {}, `Host: ${l.host} · ${l.people} ${l.people === 1 ? 'person' : 'people'} · ${l.size} slots · ${l.playing ? 'fighting' : 'in the lobby'}`)),
+            h('small', {}, `Host: ${l.host} · ${n(l.people, 'person', 'people')} · ${l.size} slots · ${l.playing ? 'fighting' : 'in the lobby'}`)),
           h('div', { class: 'row' },
             joinBtn(l.id),
             btn('Rename', () => ui.show('rename', { lobby: l.id, name: l.name, back: opts }), 'btn small'),
-            l.playing ? twice('End match', 'End it?', () => A.adminSend({ op: 'stop', lobby: l.id })) : null,
-            twice('Close', 'Really close?', () => A.adminSend({ op: 'close', lobby: l.id }), 'Sends everyone in it back to the list'))))) : h('p', {}, 'None open.'),
-        h('div', { class: 'row spread' }, h('h3', {}, `Banned (${D.bans.length})`), D.bans.length > 1 ? twice('Unban everyone', 'Really unban all?', () => A.adminSend({ op: 'unbanall' })) : null),
-        D.bans.length ? h('div', { class: 'admin-list' }, D.bans.map((b) => h('div', { class: 'admin-row' },
-          h('div', {}, h('b', { class: 'given' }, b.name), h('small', {}, [b.reason, b.until ? `until ${when(b.until)}` : 'for good', b.ip].filter(Boolean).join(' · '))),
-          btn('Unban', () => A.adminSend({ op: 'unban', ban: b.id }), 'btn small')))) : h('p', {}, 'Nobody.')
-      ];
+            l.playing ? twice('End match', 'End it?', () => send({ op: 'stop', lobby: l.id }))
+              : [skill, btn('Fill with bots', () => send({ op: 'fill', lobby: l.id, bot: skill.value }, 'Empty slots are bots now.'), 'btn small', { title: 'A bot in every empty slot' }),
+                btn('Start match', () => send({ op: 'start', lobby: l.id }), 'btn small')],
+            twice('Close', 'Really close?', () => send({ op: 'close', lobby: l.id }), 'Sends everyone in it back to the list')));
+      };
+      return frame(tabs, h('div', { class: 'row spread' }, h('h3', {}, `Lobbies (${D.lobbies.length})`), D.lobbies.length > 1 ? twice('Close them all', 'Really close all?', () => send({ op: 'closeall' }), 'Ends every match and sends everyone back to the list') : null),
+        D.lobbies.length ? h('div', { class: 'admin-list' }, D.lobbies.map(row)) : h('p', {}, 'None open.'));
     }
-    return h('section', { class: opts.inGame ? 'screen center' : 'screen wide', style: { '--w': 'min(820px, 100vw)', width: opts.inGame ? 'min(760px, 96vw)' : null } },
-      back(opts.inGame ? 'pause' : opts.from || 'main'), h('h2', {}, 'Admin'),
-      !A.canCheat() && !A.conn ? h('div', { class: 'note' }, h('p', {}, 'Only the owner of the game can use this. Enter the owner key in Settings.')) : null,
-      match, cheats, people);
+
+    if (tab === 'accounts') {
+      const PASS = { everyone: 'Playing is free for everyone', admin: 'Admin: plays free', list: 'Plays free (server settings)', free: 'Plays free (let in by you)', paid: 'Paid', matches: 'Paid', none: 'Has not paid' };
+      const amount = keep('coins', h('input', { type: 'text', inputmode: 'numeric', maxlength: 6, placeholder: '100', 'aria-label': 'How many coins', class: 'num' }));
+      const coins = (a, sign) => () => { const k = Math.floor(Number(amount.value || 100)); if (!(k > 0 && k <= 100000)) { toast('Type a number of coins from 1 to 100000.'); return; } send({ op: 'coins', fb: a.id, n: sign * k }, `${sign > 0 ? 'Gave' : 'Took'} ${k} coins ${sign > 0 ? 'to' : 'from'} ${a.name || a.id}.`); };
+      const who = keep('freeid', h('input', { type: 'text', inputmode: 'numeric', maxlength: 9, placeholder: 'Formbar user id', 'aria-label': 'Formbar user id', class: 'num' }));
+      const letIn = () => { const id = Number(who.value.trim()); if (!Number.isInteger(id) || id <= 0) { toast('Type a Formbar user id: a number.'); return; } send({ op: 'free', fb: id, on: true }, `Formbar user ${id} can play free.`); who.clear(); };
+      const E = D.entry, cost = (x) => (!x.fee ? 'free for everyone' : `${x.fee} digipog${x.fee === 1 ? '' : 's'} ${x.per === 'match' ? 'for each online match' : x.hours ? `for ${n(x.hours, 'hour', 'hours')}` : 'once, to play for good'}`);
+      const field = (key, label, now, hint) => { const i = h('input', { type: 'text', inputmode: 'decimal', maxlength: 7, class: 'num', onkeydown: (e) => { if (e.key === 'Enter') setPrice(); } }); i.value = now; return [h('label', { class: 'field' }, h('span', {}, label), keep(key, i), h('small', {}, hint)), i]; };
+      const per = drafts.entryper || E.per;
+      const perChips = h('div', { class: 'chips', style: { marginBottom: '14px' } }, [['time', 'Pay for time'], ['match', 'Pay per match']].map(([id, label]) => h('button', { class: 'chip' + (per === id ? ' on' : ''), 'aria-pressed': String(per === id), onclick: sound(() => { drafts.entryper = id; ui.refresh(); }) }, label)));
+      const [feeBox, fee] = field('entryfee', per === 'match' ? 'Digipogs per match' : 'Digipogs to play', E.fee, '0 = free for everyone');
+      const [hoursBox, hours] = field('entryhours', 'Hours it lasts', E.hours, '0 = pay once, for good');
+      const sendPrice = (o, to) => { delete drafts.entryfee; delete drafts.entryhours; delete drafts.entryper; if (document.activeElement) document.activeElement.blur(); send({ op: 'entry', ...o }, `Playing is now ${cost(to)}.`); };
+      const setPrice = () => {
+        const f = fee.value.trim(), t = hours.value.trim(), to = { fee: Number(f), hours: Number(t), per };
+        if (!f || !Number.isInteger(to.fee) || to.fee < 0 || to.fee > 100000) { toast('The price is a whole number of digipogs, from 0 to 100000.', 5000); return; }
+        if (!t || !(to.hours >= 0 && to.hours <= 8760)) { toast('The hours are a number from 0 to 8760 (a year).', 5000); return; }
+        sendPrice(to, to);
+      };
+      return frame(tabs,
+        h('h3', {}, 'Price to play'),
+        h('p', {}, `Now: ${cost(E)}.`, E.changed ? ` The server’s own settings say ${cost(E.base)}.` : ''),
+        perChips,
+        E.fee && !E.ready ? h('div', { class: 'note bad' }, h('p', {}, 'Nobody can pay yet: no POOL_ID is set on this server.')) : null,
+        h('div', { class: 'row price-row' }, feeBox, per === 'match' ? null : hoursBox),
+        h('div', { class: 'row' }, btn('Save price', setPrice, 'btn small go'), E.changed ? btn('Back to server settings', () => sendPrice({ reset: true }, E.base), 'btn small') : null),
+        h('p', { class: 'fine' }, per === 'match' ? 'Players pay for one or more matches with their PIN, and each online match they fight in uses one up, bots or not. One stopped in its first 30 seconds is given back. Whoever paid for hours keeps them.'
+          : 'New payments only: whoever has paid keeps the hours or matches they paid for, and people already here can stay.'),
+        h('h3', {}, 'Let someone play free'),
+        h('p', {}, E.fee ? 'Whoever you add plays without paying once they log in, even if they have never been here.' : 'Playing here is free for everyone at the moment.'),
+        h('div', { class: 'row' }, who, btn('Let them in', letIn, 'btn small')),
+        h('h3', {}, `Formbar accounts (${D.accounts.length})`),
+        h('div', { class: 'row', style: { marginBottom: '10px' } }, h('span', {}, 'Coins to give or take'), amount),
+        D.accounts.length ? h('div', { class: 'admin-list' }, D.accounts.map((a) => h('div', { class: 'admin-row' },
+          h('div', {}, h('b', { class: 'given' }, a.name || `Formbar user ${a.id}`), D.players.some((p) => p.fb === a.id) ? h('span', { class: 'tag-you' }, 'Here now') : null,
+            h('small', {}, [`Id ${a.id}`, coinText(a.coins), PASS[a.pass] + (a.matches ? `, ${n(a.matches, 'match', 'matches')} left` : '') + (a.until ? ` until ${when(a.until)}` : '')].join(' · '))),
+          h('div', { class: 'row' }, btn('Give coins', coins(a, 1), 'btn small'), btn('Take coins', coins(a, -1), 'btn small'),
+            a.pass === 'free' ? btn('Stop free play', () => send({ op: 'free', fb: a.id, on: false }, 'They have to pay next time.'), 'btn small')
+              : a.pass === 'none' || a.pass === 'paid' || a.pass === 'matches' ? btn('Let play free', () => send({ op: 'free', fb: a.id, on: true }, 'They can play free.'), 'btn small') : null)))) : h('p', {}, 'Nobody has logged in with Formbar yet.'));
+    }
+
+    // the server
+    const mins = Math.floor(D.up / 6e4), up = mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`;
+    const say = keep('say', h('input', { type: 'text', maxlength: 160, placeholder: 'A message for everyone on this server', 'aria-label': 'Message for everyone', onkeydown: (e) => { if (e.key === 'Enter') announce(); } }));
+    const announce = () => { const msg = say.value.trim(); if (!msg) return; send({ op: 'say', msg }, 'Sent to everyone.'); say.clear(); };
+    const lock = h('button', { class: 'toggle' + (D.locked ? ' on' : ''), role: 'switch', 'aria-checked': String(D.locked), 'aria-label': 'Lock the server',
+      onclick: sound(() => send({ op: 'lock', on: !D.locked }, D.locked ? 'Anyone can join again.' : 'Locked: nobody new gets in.')) });
+    return frame(tabs,
+      h('h3', {}, 'Server'),
+      h('p', {}, `Up for ${up} · ${n(D.players.length, 'person', 'people')} · ${n(D.lobbies.length, 'lobby', 'lobbies')} · ${D.lobbies.filter((l) => l.playing).length} fighting`),
+      h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, say, btn('Send', announce, 'btn small')),
+      h('div', { class: 'set' }, h('span', {}, 'Lock the server', h('small', { class: 'about' }, 'Nobody new can connect. People already here stay, and you can always get in.')), lock),
+      h('div', { class: 'row spread' }, h('h3', {}, `Banned (${D.bans.length})`), D.bans.length > 1 ? twice('Unban everyone', 'Really unban all?', () => send({ op: 'unbanall' })) : null),
+      D.bans.length ? h('div', { class: 'admin-list' }, D.bans.map((b) => h('div', { class: 'admin-row' },
+        h('div', {}, h('b', { class: 'given' }, b.name), h('small', {}, [b.reason, b.until ? `until ${when(b.until)}` : 'for good', b.ip].filter(Boolean).join(' · '))),
+        btn('Unban', () => send({ op: 'unban', ban: b.id }), 'btn small')))) : h('p', {}, 'Nobody.'),
+      h('h3', {}, 'What happened lately'),
+      D.log.length ? h('div', { class: 'admin-log' }, D.log.map((l) => h('div', {}, h('time', {}, new Date(l.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })), h('span', {}, l.msg)))) : h('p', {}, 'Nothing yet.'));
   };
 
   /** The owner renames someone, o = { id, name, back: the admin screen's args }, or a lobby, o = { lobby, name, back } */

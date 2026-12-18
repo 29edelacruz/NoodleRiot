@@ -1,9 +1,11 @@
 {
   "server": "formbeta",
-  "ownerId": 142,
+  "poolId": 76,
   "coinsPerDigipog": 10,
   "packs": [10, 25, 50, 100],
   "entryFee": 10,
   "entryHours": 0,
-  "freePlayers": [142, 100, 130]
+  "entryPer": "time",
+  "freePlayers": [142, 100, 130],
+  "adminPlayers": [142]
 }

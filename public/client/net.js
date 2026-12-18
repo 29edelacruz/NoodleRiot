@@ -17,10 +17,14 @@
   const { C, ST } = NR;
   const { Body, Bodies, Composite } = globalThis.Matter;
 
+  /** The game's public server: what Join online fills in. */
+  NR.PUBLIC_SERVER = 'https://noodleriot.yorktechapps.com';
+
   /** "192.168.1.5", "host:4000" or "https://tunnel.example" -> WebSocket URL, or null. */
   NR.serverUrl = (text, port) => {
     let s = String(text || '').trim();
     if (!s) return null;
+    if (s.replace(/\/+$/, '').toLowerCase() === NR.PUBLIC_SERVER.slice(8)) s = NR.PUBLIC_SERVER; // typed without its https://
     const secure = /^(https|wss):/i.test(s), schemed = /^[a-z]+:\/\//i.test(s);
     s = s.replace(/^[a-z]+:\/\//i, '').replace(/[/?#].*$/, '');
     if (!/:\d+$/.test(s) && !(schemed && secure)) s += ':' + (Number(port) || 3000);
@@ -30,7 +34,7 @@
   class Connection {
     /**
      * @param {object} on  handlers: welcome, rooms, entered, left, lobby, round, snap, end, closed,
-     *                     and owner, renamed, notice, adm
+     *                     and owner, renamed, notice, adm, pass
      * @param {object} [skin]  the skin to wear; without one the server gives the slot's default
      * @param {object} [who]  { cid: this browser's id, for bans; key: the owner's key, if this is the owner;
      *                         rejoin: go straight back to the place the server kept for this player }
