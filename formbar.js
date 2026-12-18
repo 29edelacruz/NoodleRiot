@@ -6,7 +6,7 @@
  *                back to this server's /login?token=... The token is checked by
  *                asking Formbar whose it is (GET /api/v1/user/me).
  *   Paying       an exchange in the player's name (their login token) and with their
- *                digipog PIN: digipogs (item 0) from them to the game's pool (or its owner), asking
+ *                digipog PIN: digipogs (item 0) from them to the game's owner (or a pool), asking
  *                nothing back (POST /api/v1/exchanges). Formbar answers 200 once it
  *                is done; the exchange is then read back to make sure.
  *
@@ -29,8 +29,8 @@ const DEFAULTS = {
   server: 'formbeta',                               // which of SERVERS
   clientUrl: SERVERS.formbeta.clientUrl,            // where people log in
   apiUrl: SERVERS.formbeta.apiUrl,                  // Formbar's API
-  poolId: null,                                     // the Formbar digipog pool that is paid
-  ownerId: null,                                    // without a pool: the Formbar user who is paid; no buying until one is set
+  poolId: null,                                     // a Formbar digipog pool to pay instead of ownerId
+  ownerId: null,                                    // the Formbar user who is paid; no buying until one is set
   coinsPerDigipog: 10,
   packs: [10, 25, 50, 100],                         // digipogs per purchase on offer
   entryFee: 10,                                     // digipogs to get in and play; 0 = free
@@ -152,7 +152,7 @@ async function pay(cfg, token, fromId, digipogs, pin, reason) {
     throw new FormbarError('Your Formbar login has run out. Log in again, then buy.', 401, true);
   }
   if (status === 403) throw new FormbarError('You do not have enough digipogs for that.', 403);
-  if (status === 404) throw new FormbarError('Formbar does not know the account the digipogs go to. The game’s owner needs to check POOL_ID (or OWNER_ID) in its settings.', 404);
+  if (status === 404) throw new FormbarError('Formbar does not know the account the digipogs go to. The game’s owner needs to check OWNER_ID (or POOL_ID) in its settings.', 404);
   if (status === 400) throw new FormbarError(`Formbar did not accept the payment${text ? `: ${text}` : '.'}`, 400);
   const exchangeId = unwrap(data) && unwrap(data).exchangeId;
   if (status === 201) { // left waiting for the owner to accept: not what was asked for, so call it off

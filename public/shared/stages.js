@@ -7,6 +7,10 @@
  *             spin, period, phase     makes it circle around (x, y) at that radius
  *             bounce: speed           throws whoever lands on it back up
  *             crumble: true           falls away shortly after being stood on
+ *             flip: { period, at }    wobbles, then rolls over for a moment, again and again
+ *             deck: true              tilts with the tug of war; cannot be dropped through
+ *             lever: true             rises and sinks with the deck
+ *             look: name              drawn as something special (see art.js)
  * belts     conveyor speed per solid, by index
  * hazards   see hazardAt() below
  * props     crates and explosive barrels: [kind, x, y]
@@ -16,7 +20,9 @@
  *
  * Anything that moves is a pure function of the tick number. That means the
  * server never has to send platform or hazard positions: every client already
- * knows where they are.
+ * knows where they are. The few things that differ from round to round, or depend on
+ * the fight, are the stage's values `sv`, three numbers sent with every snapshot:
+ *   [the round's seed, where the chopsticks will strike, how far the deck tilts (-1..1)]
  */
 (function (NR) {
   'use strict';
@@ -190,6 +196,70 @@
       hazards: [{ type: 'ball', x: 800, y: -120, len: 575, amp: 0.62, period: 300, r: 38 }],
       props: [['crate', 150, 670], ['crate', 195, 670], ['barrel', 1440, 665], ['crate', 800, 700]],
       spawns: [[300, 650], [1300, 650], [410, 390], [1190, 390], [400, 650], [1200, 650], [235, 270], [1365, 270]]
+    },
+
+    period: {
+      name: 'Last Period', blurb: 'When the bell rings, get out of that row.',
+      gravity: 1, ice: false,
+      solids: [[180, 730, 1240, 430]],
+      planks: [
+        { x: 240, y: 610, w: 170, look: 'desk' }, { x: 1190, y: 610, w: 170, look: 'desk' },
+        { x: 715, y: 605, w: 170, ax: 210, period: 560, look: 'cart' },
+        { x: 400, y: 475, w: 190 }, { x: 1010, y: 475, w: 190 },
+        { x: 190, y: 345, w: 170 }, { x: 1240, y: 345, w: 170 }, { x: 680, y: 345, w: 240 }
+      ],
+      hazards: [{ type: 'ruler', xs: [180, 428, 676, 924, 1172], w: 248, y: -300, h: 1030, period: 500, at: 330 }],
+      props: [['crate', 560, 700], ['crate', 600, 700], ['crate', 580, 655], ['barrel', 1100, 695]],
+      spawns: [[330, 680], [1270, 680], [490, 425], [1110, 425], [450, 680], [1180, 680], [270, 295], [1330, 295]]
+    },
+
+    bowl: {
+      name: 'Noodle Bowl', blurb: 'Stand still and the chopsticks will find you.',
+      gravity: 1, ice: false,
+      solids: [[70, 610, 130, 550], [1400, 610, 130, 550]],
+      planks: [
+        { x: 680, y: 690, w: 240, ay: 9, period: 300, look: 'naruto' },
+        { x: 300, y: 685, w: 200, flip: { period: 960, at: 420 }, look: 'egg' },
+        { x: 1100, y: 685, w: 200, flip: { period: 960, at: 900 }, look: 'egg' },
+        { x: 240, y: 545, w: 160, crumble: true, look: 'nori' }, { x: 1200, y: 545, w: 160, crumble: true, look: 'nori' },
+        { x: 500, y: 560, w: 180, look: 'pork' }, { x: 920, y: 560, w: 180, look: 'pork' },
+        { x: 680, y: 430, w: 240, look: 'noodles' },
+        { x: 400, y: 400, w: 170, look: 'noodles' }, { x: 1030, y: 400, w: 170, look: 'noodles' }
+      ],
+      hazards: [{ type: 'broth', x: 200, y: 775, w: 1200, h: 500 }, { type: 'sticks', w: 84, y: -300, h: 1120, period: 520, at: 260 }],
+      props: [['barrel', 800, 395], ['crate', 590, 525], ['crate', 1010, 525]],
+      spawns: [[135, 560], [1465, 560], [485, 350], [1115, 350], [740, 640], [860, 640], [550, 510], [1050, 510]]
+    },
+
+    lift: {
+      name: 'Elevator Panic', blurb: 'Every floor has its own rules.',
+      gravity: 1, ice: false,
+      solids: [[330, 700, 940, 46]],
+      planks: [
+        { x: 130, y: 560, w: 150, ay: 130, period: 520, look: 'weight' }, { x: 1320, y: 560, w: 150, ay: 130, period: 520, phase: Math.PI, look: 'weight' },
+        { x: 400, y: 570, w: 190 }, { x: 1010, y: 570, w: 190 }, { x: 700, y: 560, w: 200 },
+        { x: 530, y: 430, w: 180 }, { x: 890, y: 430, w: 180 }, { x: 690, y: 300, w: 220 }
+      ],
+      hazards: [{ type: 'floors' }],
+      props: [['crate', 800, 670], ['crate', 845, 670], ['barrel', 800, 265]],
+      spawns: [[420, 650], [1180, 650], [495, 520], [1105, 520], [540, 650], [1060, 650], [620, 380], [980, 380]]
+    },
+
+    tug: {
+      name: 'Tug of War', blurb: 'Every hit tips the deck toward whoever took it.',
+      gravity: 1, ice: false, tug: true,
+      solids: [],
+      planks: [
+        { x: 190, y: 660, w: 1220, deck: true, look: 'deck' },
+        { x: 290, y: 520, w: 180, lever: true }, { x: 1130, y: 520, w: 180, lever: true },
+        { x: 690, y: 510, w: 220, lever: true },
+        { x: 480, y: 390, w: 180, lever: true }, { x: 940, y: 390, w: 180, lever: true },
+        { x: 715, y: 270, w: 170, lever: true }
+      ],
+      hazards: [{ type: 'tug' }],
+      props: [['crate', 800, 630], ['crate', 800, 585], ['barrel', 800, 475]],
+      // in turn left and right: even slots are the left side, odd ones the right
+      spawns: [[330, 610], [1270, 610], [560, 610], [1040, 610], [440, 610], [1160, 610], [680, 610], [920, 610]]
     }
   };
   // The owner's empty test map: a floor and nothing else.
@@ -206,8 +276,29 @@
 
   const TAU = Math.PI * 2;
 
-  /** Position of a plank at a tick (top-left corner). */
-  NR.plankAt = (p, tick) => {
+  /** A stage's values before any fight has changed them. */
+  NR.NO_SV = [0, 800, 0];
+
+  /** The same random number, 0..1, for everyone: the n-th of a round with this seed. */
+  const chance = (seed, n) => NR.rng(seed * 131 + n * 7919)();
+
+  // Tug of war: how steep the deck gets, and how hard it slides people down.
+  NR.TUG = { SLOPE: 0.15, SLIDE: 1.6 };
+
+  /** Height of a plank's surface at x: only the deck slopes. */
+  NR.surfaceY = (p, x) => (p.sl ? p.y + p.sl * (NR.clamp(x, p.x, p.x + p.w) - p.x - p.w / 2) : p.y);
+
+  /** Whether a flip plank is wobbling (how long), or rolled over (-1), at a tick. */
+  const FLIP_WARN = 75, FLIP_GONE = 100;
+  NR.flipAt = (p, tick) => {
+    const t = tick < p.flip.at ? 1e9 : (tick - p.flip.at) % p.flip.period;
+    return t < FLIP_WARN ? t + 1 : t < FLIP_WARN + FLIP_GONE ? -1 : 0;
+  };
+
+  /** Position of a plank at a tick (top-left corner); `sl` is its slope, if any. */
+  NR.plankAt = (p, tick, sv = NR.NO_SV) => {
+    if (p.deck) return { x: p.x, y: p.y, sl: sv[2] * NR.TUG.SLOPE };
+    if (p.lever) return { x: p.x, y: p.y + sv[2] * NR.TUG.SLOPE * (p.x + p.w / 2 - NR.C.W / 2) };
     if (!p.period) return { x: p.x, y: p.y };
     if (p.spin) { const a = (tick / p.period) * TAU + (p.phase || 0); return { x: p.x + Math.cos(a) * p.spin, y: p.y + Math.sin(a) * p.spin }; }
     const k = Math.sin((tick / p.period) * TAU + (p.phase || 0));
@@ -217,6 +308,31 @@
   const LASER_WARN = 90, LASER_ON = 45;
   const GEYSER_WARN = 75, GEYSER_ON = 50;
   const TRAIN_WARN = 120, TRAIN_SPEED = 38;
+
+  const RULER_WARN = 130, RULER_ON = 14, RULER_REST = 34;
+  const STICKS_WARN = 85, STICKS_ON = 14, STICKS_REST = 30;
+
+  // The elevator: which floors there are, and how long it stays and travels.
+  const FIRST = 560, STAY = 780, RIDE = 110, FLOORS = ['moon', 'flood', 'arms', 'freeze'];
+  NR.FLOOR_NAMES = { lobby: 'Lobby', moon: 'Moon', flood: 'Flood', arms: 'Armory', freeze: 'Freezer' };
+  const floorKind = (n, seed) => {
+    if (n <= 0) return 'lobby';
+    // Each group of four is a shuffle, so every floor comes up before any repeats.
+    const group = (k) => { const a = FLOORS.slice(), r = NR.rng(seed * 131 + k * 7919); for (let i = 3; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+    const k = Math.floor((n - 1) / 4), now = group(k);
+    if (k && group(k - 1)[3] === now[0]) [now[0], now[1]] = [now[1], now[0]]; // the last stays last
+    return now[(n - 1) % 4];
+  };
+
+  /** The elevator's floor at a tick: { n, kind, next, t, left, ride } ; ride 0..1 while it travels on. */
+  NR.floorAt = (tick, sv = NR.NO_SV) => {
+    const n = tick < FIRST ? 0 : 1 + Math.floor((tick - FIRST) / STAY), len = n ? STAY : FIRST;
+    const t = n ? (tick - FIRST) % STAY : tick, left = len - t;
+    return { n, kind: floorKind(n, sv[0]), next: floorKind(n + 1, sv[0]), t, left, ride: left < RIDE ? 1 - left / RIDE : 0 };
+  };
+  /** Surface of the water on a flooded floor. */
+  const DRY = 1000, FLOODED = 440;
+  NR.waterAt = (floor) => (floor.kind !== 'flood' ? Infinity : NR.lerp(DRY, FLOODED, Math.min(1, floor.t / 170, floor.left / RIDE)));
 
   /** Gusts: calm, then a warning, then a hard push, left and right in turn. -1..1 */
   NR.windAt = (stage, tick) => {
@@ -229,8 +345,19 @@
    *   circle hazards (ball, saw):  { x, y, r }
    *   box hazards (lava, laser, geyser, train):  { x, y, w, h, on, warn }  warn runs 0..1
    *   wind:  { push, dir, warn }
+   *   floors:  what floorAt() says; the simulation applies it
    */
-  NR.hazardAt = (h, tick) => {
+  NR.hazardAt = (h, tick, sv = NR.NO_SV) => {
+    if (h.type === 'ruler' || h.type === 'sticks') { // strike a column of the stage, from above
+      const ruler = h.type === 'ruler', W = ruler ? RULER_WARN : STICKS_WARN, on = ruler ? RULER_ON : STICKS_ON, rest = ruler ? RULER_REST : STICKS_REST;
+      const n = Math.floor((tick - h.at) / h.period), t = tick - h.at - n * h.period, since = t - W;
+      const x = ruler ? h.xs[Math.floor(chance(sv[0], n) * h.xs.length)] : sv[1] - h.w / 2;
+      return { x, y: h.y, w: h.w, h: h.h, n, t, on: n >= 0 && since >= 0 && since < on, warn: n >= 0 && since < 0 ? (t + 1) / W : 0,
+        // how far down it is drawn, 0..1: raised slowly, down in a blink
+        down: n < 0 || since < -4 ? 0 : since < 0 ? (since + 5) / 5 : since < on + rest ? 1 : Math.max(0, 1 - (since - on - rest) / 30) };
+    }
+    if (h.type === 'broth') return { x: h.x, y: h.y, w: h.w, h: h.h, on: true, warn: 0 };
+    if (h.type === 'floors') return { on: false, warn: 0, ...NR.floorAt(tick, sv) };
     if (h.type === 'ball') {
       const a = h.amp * Math.sin((tick / h.period) * TAU);
       return { x: h.x + Math.sin(a) * h.len, y: h.y + Math.cos(a) * h.len, r: h.r, on: true };

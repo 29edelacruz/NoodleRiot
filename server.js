@@ -976,8 +976,8 @@ if (require.main === module) {
   ${NR.OWNER_HASH ? 'The owner of the game (whoever has its owner key) is admin here.' : 'No owner key yet: run  node admin-setup.js  to make yours.'}
   Settings: ${fromEnv.length ? `.env (${fromEnv.length} set)` : 'no .env file (copy .env.example to .env)'}, then formbar.json.
   Formbar: ${fb.server}. Players log in at ${fb.clientUrl}, API ${fb.apiUrl}.
-           ${fb.payTo ? `Digipogs go to Formbar ${fb.payTo.type} ${fb.payTo.id}.` : 'Paying is off until POOL_ID (or OWNER_ID) is set in .env.'}${fb.freePlayers.length ? ` Free to play: ${fb.freePlayers.join(', ')}.` : ''}
-  Entry: ${entryText(accounts.price())}${accounts.changed ? ` (set in the admin panel; .env and formbar.json say ${entryText(accounts.base)})` : ''}.${accounts.cfg.entryFee && !fb.payTo ? ' Until POOL_ID is set, only this PC can play.' : ''} This PC always plays free.
+           ${fb.payTo ? `Digipogs go to Formbar ${fb.payTo.type} ${fb.payTo.id}.` : 'Paying is off until OWNER_ID is set in .env.'}${fb.freePlayers.length ? ` Free to play: ${fb.freePlayers.join(', ')}.` : ''}
+  Entry: ${entryText(accounts.price())}${accounts.changed ? ` (set in the admin panel; .env and formbar.json say ${entryText(accounts.base)})` : ''}.${accounts.cfg.entryFee && !fb.payTo ? ' Until OWNER_ID is set, only this PC can play.' : ''} This PC always plays free.
 `);
   }).catch((e) => {
     console.error(e.code === 'EADDRINUSE' ? `\n  Port ${port} is already in use. Is the host already running?\n  Otherwise pick another port: node server.js ${port + 1}\n` : e);

@@ -1,6 +1,6 @@
 # Noodle Riot
 
-A chaotic physics brawler for 2–8 stick figures with springy noodle limbs. Punch, kick and throw each other around ten hazardous stages, grab weapons that parachute in, and be the last one standing. Play on one keyboard, with controllers, against bots, or online with friends through a server on your own PC.
+A chaotic physics brawler for 2–8 stick figures with springy noodle limbs. Punch, kick and throw each other around fourteen hazardous stages, grab weapons that parachute in, and be the last one standing. Play on one keyboard, with controllers, against bots, or online with friends through a server on your own PC.
 
 Everything is drawn in code (no image or sound files) and all of it is original.
 
@@ -75,6 +75,10 @@ Melee: Bat, Cleaver, Skewer (long thrust), Mallet (slow, huge knockback), Noodle
 | Steam Springs | Geysers in the floor and the gaps; they bubble, then throw you up |
 | Gale Deck | An airship in gusts of wind, left and right in turn; the flags warn you |
 | Tick Tock Tower | Platforms turning like a wheel, with a pendulum through the middle |
+| Last Period | A bell rings, the lights go out, and a giant ruler flattens the row that stays lit |
+| Noodle Bowl | Scalding broth, eggs that roll over, and chopsticks that go for whoever stands still |
+| Elevator Panic | A new floor about every 13 seconds: low gravity, a flood to swim in, raining weapons, or ice |
+| Tug of War | Damage tips the deck toward the side that took it, and everyone slides. Weapons land at the low end |
 
 Crates can be knocked into people; red barrels explode.
 
@@ -162,17 +166,17 @@ What the host serves is an obfuscated copy of the game, made by `build.js` into 
 Obfuscation makes the code hard to read, not impossible; what makes people pay is that the server checks every payment itself (below).
 
 ### Pay to play: 10 digipogs
-Playing on a server costs **10 digipogs**. Until someone has logged in with Formbar and paid, the server shows them a pay page in place of the game, will not send them the game's scripts, and will not let them connect to play. They log in, type their digipog PIN, and the digipogs go to the game's Formbar pool (a Formbar exchange, like buying coins below). Paying once lets them play for good, unless `ENTRY_HOURS` says otherwise. An admin can change the price, the hours, or make it a price **per match** in the game (**Admin → Accounts**): that is kept in `accounts.json` and wins over `ENTRY_FEE`, `ENTRY_HOURS` and `ENTRY_PER` until they press **Back to server settings**. A change is for new payments: whoever has paid keeps the hours or matches they paid for, and nobody is charged a price their page did not show.
+Playing on a server costs **10 digipogs**. Until someone has logged in with Formbar and paid, the server shows them a pay page in place of the game, will not send them the game's scripts, and will not let them connect to play. They log in, type their digipog PIN, and the digipogs go to the game's owner (a Formbar exchange, like buying coins below). Paying once lets them play for good, unless `ENTRY_HOURS` says otherwise. An admin can change the price, the hours, or make it a price **per match** in the game (**Admin → Accounts**): that is kept in `accounts.json` and wins over `ENTRY_FEE`, `ENTRY_HOURS` and `ENTRY_PER` until they press **Back to server settings**. A change is for new payments: whoever has paid keeps the hours or matches they paid for, and nobody is charged a price their page did not show.
 
 **Per match**: Formbar needs the player's PIN for every payment and the game never keeps it, so players pay for 1, 3, 5 or 10 matches at a time, on the pay page or in the lobby (**Pay for more**). Each online match they fight in uses one up, bots or not; watching is free, and someone with none left keeps their slot and watches. A match stopped in its first 30 seconds gives it back. Local brawl is not counted: it runs in the player's own browser. Whoever plays on the server PC itself (through `localhost`) never pays. Nor do the Formbar users listed in `FREE_PLAYERS`, once they log in.
 
-This needs `POOL_ID` (or `OWNER_ID`) set in `.env` or `formbar.json` (below); until it is, nobody but the server PC can play. A copy of the game opened from its files (`public/index.html`) is not served by anyone, so nothing can charge for it: hand out the server's address, not the files.
+This needs `OWNER_ID` (or `POOL_ID`) set in `.env` or `formbar.json` (below); until it is, nobody but the server PC can play. A copy of the game opened from its files (`public/index.html`) is not served by anyone, so nothing can charge for it: hand out the server's address, not the files.
 
 ### Formbar login, coins and the shop
 Players **log in with Formbar** to pay to play (above), and to keep coins (main menu → **Shop**).
 
 - **Earning**: an online match played to the end, against at least one other person, pays 5 coins, plus 2 per KO, 3 per round won and 10 for winning, up to 50. Matches where you used the owner's cheats do not pay. The numbers are in `public/shared/shop.js`.
-- **Buying coins with digipogs**: pick an amount, type your digipog PIN, **Buy**. The digipogs go to the game's pool on Formbar (a Formbar *exchange* in the player's name; Formbar keeps 10% of every payment as tax) and the coins arrive straight away. Completed payments cannot be refunded.
+- **Buying coins with digipogs**: pick an amount, type your digipog PIN, **Buy**. The digipogs go to the game's owner on Formbar (a Formbar *exchange* in the player's name; Formbar keeps 10% of every payment as tax) and the coins arrive straight away. Completed payments cannot be refunded.
 - **The shop** is empty for now. To sell something, add a row to `NR.SHOP` in `public/shared/shop.js`; the server takes the coins and remembers who bought what.
 
 Setting it up: copy **`.env.example`** to **`.env`** next to `server.js` and change what you need (restart the server after changing it). `.env` is not in git, so each machine has its own. Anything not in `.env` comes from `formbar.json` (in git, so a fresh copy still pays the right account), then from the defaults.
@@ -182,8 +186,8 @@ Setting it up: copy **`.env.example`** to **`.env`** next to `server.js` and cha
 | `PORT` | | The port the game is served on (3000). |
 | `FORMBAR_SERVER` | `server` | Which Formbar logs players in and takes payment: `formbeta` (log in at `formbeta.yorktechapps.com`, API at `formbarapi.yorktechapps.com`; the default) or `formbar` (both at `formbar.yorktechapps.com`). A Formbar user id belongs to one server, so the ids below must be ids there. |
 | `FORMBAR_CLIENT_URL`, `FORMBAR_API_URL` | `clientUrl`, `apiUrl` | Only if that server's addresses change. |
-| `POOL_ID` | `poolId` | The Formbar **digipog pool** that digipogs are paid to (76). It wins over `OWNER_ID`. If it is mistyped, paying is off: nobody else is paid instead. |
-| `OWNER_ID` | `ownerId` | Without a pool: the Formbar user digipogs are paid to. Until one of the two is set, paying (to play, or for coins) is switched off, and only the server PC can play. |
+| `POOL_ID` | `poolId` | A Formbar **digipog pool** to pay instead of `OWNER_ID`; not set. It wins over `OWNER_ID`. If it is mistyped, paying is off: nobody else is paid instead. |
+| `OWNER_ID` | `ownerId` | **Your** Formbar user id (142): the account digipogs are paid to. Until it (or a pool) is set, paying (to play, or for coins) is switched off, and only the server PC can play. |
 | `ENTRY_FEE` | `entryFee` | Digipogs to play (10). `0` makes playing free. |
 | `ENTRY_HOURS` | `entryHours` | How long one entry lasts, in hours. `0` (the default): pay once, play for good. |
 | `ENTRY_PER` | `entryPer` | What the fee buys: `time` (the hours above, the default) or `match` (one online match each). |

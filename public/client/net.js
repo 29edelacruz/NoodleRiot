@@ -114,6 +114,7 @@
 
       sim.tick = snap.tick;
       snap.pl.forEach((v, i) => { sim.planks[i].gone = v < 0 ? 4 : 0; sim.planks[i].shake = Math.max(0, v); });
+      sim.sv = snap.sv.slice(); sim.tiltWas = snap.sv[2];
       this.syncProps(snap);
       const f = sim.fighter(this.me);
       sim.importOwn(this.me, d.me);

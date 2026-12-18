@@ -131,6 +131,23 @@ function steelDuel(gap = 260) {
 }
 const press = (m) => (i) => ({ 0: { m: i === 0 ? m : 0, a: 0 } });
 
+test('bots keep playing: they move and land hits on every stage', () => {
+  for (const stage of NR.STAGE_IDS) {
+    const roster = [0, 1, 2, 3].map((id) => ({ id, slot: id, name: 'b' + id, bot: 'hard' }));
+    const m = new NR.Match({ roster, rules: { mode: 'rounds', target: 20 }, stage, seed: 3 });
+    let moving = 0, alive = 0, hits = 0;
+    for (let i = 0; i < C.COUNTDOWN + 20 * C.TICK; i++) {
+      m.step({});
+      hits += m.sim.drainEvents().filter((e) => e.t === 'hit').length;
+      if (m.sim.locked) continue;
+      for (const f of m.sim.fighters) if (f.st === ST.ACTIVE) { alive++; if (Math.abs(f.body.velocity.x) > 1) moving++; }
+    }
+    assert.equal(Object.keys(m.bots).length, 4, `${stage}: every bot still has its brain`);
+    assert.ok(moving > alive * 0.25, `${stage}: bots moved ${moving} of ${alive} ticks`);
+    assert.ok(hits > 0, `${stage}: somebody got hit`);
+  }
+});
+
 test('steel ball: drills, spins the victim off their feet, and returns to the hand', () => {
   const { sim, a, b } = steelDuel();
   const seen = new Set(); let spin = 0, bites = 0;
@@ -316,4 +333,97 @@ test('new stages: trains, geysers, gusts and awnings do what they say', () => {
   sim = duel('market'); f = sim.fighters[0]; run(sim, C.COUNTDOWN); const p = NR.STAGES.market.planks[0];
   const drop = (m) => { place(f, p.x + p.w / 2, p.y - 150); let up = 0; run(sim, 60, () => { up = Math.min(up, f.body.velocity.y); return { 0: { m, a: 0 } }; }); return up; };
   assert.ok(drop(0) < -14, 'bounces'); run(sim, 10); assert.ok(drop(BTN.D) > -3, 'hold down to land softly');
+});
+
+test('Last Period: the ruler flattens the marked row and spares the rest', () => {
+  const sim = duel('period'), [f, o] = sim.fighters, h = NR.STAGES.period.hazards[0];
+  run(sim, C.COUNTDOWN);
+  while (!NR.hazardAt(h, sim.tick, sim.sv).warn) sim.step({});
+  const z = NR.hazardAt(h, sim.tick, sim.sv), other = h.xs.find((x) => Math.abs(x - z.x) > h.w + 10);
+  const rows = new Set(Array.from({ length: 30 }, (_, n) => NR.hazardAt(h, h.at + n * h.period, sim.sv).x));
+  assert.equal(rows.size, h.xs.length, 'every row gets its turn');
+  sim.drainEvents();
+  while (!NR.hazardAt(h, sim.tick, sim.sv).on) { place(f, z.x + h.w / 2, 690); place(o, other + h.w / 2, 690); sim.step({}); }
+  run(sim, 3);
+  const struck = sim.drainEvents().filter((e) => e.t === 'hit' && e.k === 'ruler').map((e) => e.id);
+  assert.deepEqual(struck, [f.id]); assert.equal(f.st, ST.RAGDOLL); assert.equal(o.hp, 100);
+});
+
+test('Noodle Bowl: chopsticks pick whoever stands still, broth burns, eggs roll over', () => {
+  const sim = duel('bowl'), [f, o] = sim.fighters, [broth, h] = NR.STAGES.bowl.hazards;
+  run(sim, h.at - 1, (i) => ({ 0: { m: 0, a: 0 }, 1: { m: Math.floor(i / 12) % 2 ? BTN.L : BTN.R, a: 0 } }));
+  place(f, 780, 640); f.hist = Array.from({ length: 24 }, () => [780, 640]).flat(); o.hist = [0, 0];
+  sim.step({});
+  assert.ok(Math.abs(sim.sv[1] - f.body.position.x) < 2, 'aimed at the one who stood still');
+  assert.deepEqual(NR.unpackSnap(JSON.parse(JSON.stringify(NR.packSnap(sim.snapshot())))).sv, sim.snapshot().sv, 'players online are told where');
+  sim.drainEvents();
+  while (!NR.hazardAt(h, sim.tick, sim.sv).on) sim.step({});
+  run(sim, 2); assert.ok(sim.drainEvents().some((e) => e.t === 'hit' && e.k === 'sticks' && e.id === f.id));
+  assert.ok(f.body.velocity.y < -12, 'plucked up into the air');
+
+  const s2 = duel('bowl'), g = s2.fighters[0]; run(s2, C.COUNTDOWN); place(g, 600, broth.y - 20); run(s2, 6);
+  assert.ok(g.hp < 100 && g.hp > 60 && g.body.velocity.y < 0, 'burnt, but thrown back out');
+  const egg = s2.planks.find((p) => p.def.flip);
+  let shook = false, gone = 0; while (s2.tick < egg.def.flip.period + egg.def.flip.at - 1) { s2.step({}); if (egg.shake) shook = true; if (egg.gone) { assert.ok(shook, 'wobbles first'); gone++; } }
+  assert.equal(gone, 100);
+});
+
+test('Elevator Panic: the lobby first, then every floor with its own rules', () => {
+  for (let seed = 1; seed < 40; seed++) {
+    const kinds = Array.from({ length: 13 }, (_, n) => NR.floorAt(n ? 600 + (n - 1) * 780 : 10, [seed, 800, 0]).kind);
+    assert.equal(kinds[0], 'lobby'); assert.equal(new Set(kinds.slice(1, 5)).size, 4, 'all four before any repeats');
+    for (let i = 1; i < kinds.length; i++) assert.notEqual(kinds[i], kinds[i - 1]);
+  }
+  const sim = duel('lift'), f = sim.fighters[0], o = sim.fighters[1]; run(sim, C.COUNTDOWN + 5);
+  const normal = sim.gravity, seen = {};
+  const height = () => { place(f, 420, 660); run(sim, 12); const y = f.body.position.y; let top = y; run(sim, 70, () => { top = Math.min(top, f.body.position.y); return { 0: { m: BTN.U, a: 0 } }; }); return y - top; };
+  seen.lobby = height();
+  for (let i = 0; i < 4 * 780 + 600 && Object.keys(seen).length < 5; i++) {
+    place(o, 1180, 660); o.hp = f.hp = 100; if (f.body.position.y > 900) place(f, 420, 600); sim.step({});
+    const { kind, t } = sim.floor; if (seen[kind] || t < 200) continue;
+    if (kind === 'flood') { // swim up with stroke after stroke
+      place(f, 420, 650); run(sim, 150, (k) => ({ 0: { m: k % 20 < 10 ? BTN.U : 0, a: 0 } }));
+      assert.ok(f.body.position.y < NR.waterAt(sim.floor) + 60, 'swam to the surface'); assert.equal(f.st, ST.ACTIVE); seen.flood = 1;
+    } else if (kind === 'arms') { const n = sim.nextId; run(sim, 150); assert.ok(sim.nextId >= n + 3, 'it rains weapons'); seen.arms = 1; } else { assert.equal(sim.icy, kind === 'freeze'); assert.equal(sim.gravity < normal, kind === 'moon'); seen[kind] = height(); }
+  }
+  assert.equal(Object.keys(seen).length, 5); assert.ok(seen.moon > seen.lobby * 1.6, `moon jump ${seen.moon}, lobby ${seen.lobby}`);
+});
+
+test('Tug of War: hits tip the deck toward whoever took them, and it slides and levels', () => {
+  const sim = duel('tug'), [f, o] = sim.fighters; run(sim, C.COUNTDOWN);
+  assert.ok(f.ground && o.ground && sim.sv[2] === 0);
+  sim.step({ 0: { m: BTN.D, a: 0 } }); run(sim, 10); assert.ok(f.ground, 'nobody drops through the deck');
+  sim.damage(o, 60, 0, 0, f.id, 'fists'); place(f, 800, 620); run(sim, 120);
+  assert.ok(sim.sv[2] > 0.4, 'the right side sinks'); assert.ok(f.body.position.x > 850, 'standing still slides downhill');
+  const deck = sim.planks[0]; assert.ok(Math.abs(f.body.position.y + 36 - NR.surfaceY(deck, f.body.position.x)) < 2, 'feet on the slope');
+  const x = f.body.position.x; let air = 0; run(sim, 60, () => { if (!f.ground) air++; return { 0: { m: BTN.L, a: 0 } }; });
+  assert.ok(f.body.position.x < x - 200 && air < 4, 'can run uphill');
+  sim.damage(f, 70, 0, 0, o.id, 'fists'); run(sim, 200); assert.ok(sim.sv[2] < 0.1, 'and a comeback tips it back');
+  const teams = new NR.Sim({ stage: 'tug', seed: 1, rules: { mode: 'rounds', target: 3 }, roster: [{ id: 0, slot: 0, team: 1 }, { id: 1, slot: 1, team: 1 }, { id: 2, slot: 2, team: 0 }] });
+  assert.deepEqual(teams.fighters.map((q) => teams.tugSide(q)), [1, 1, -1], 'a team shares an end');
+});
+
+test('new maps: a player online predicts their own movement as the server sees it', () => {
+  for (const stage of ['period', 'bowl', 'lift', 'tug']) {
+    const sim = duel(stage), rules = sim.rules, me = sim.fighters[0];
+    const own = new NR.Sim({ stage, seed: 99, rules, roster: [{ id: 0, slot: 0 }], authoritative: false });
+    let worst = 0, n = 0; const r = NR.rng(5);
+    let m = 0;
+    for (let i = 0; i < 2600; i++) {
+      if (i % 15 === 0) m = [BTN.L, BTN.R, 0][Math.floor(r() * 3)] | (r() < 0.45 ? BTN.U : 0);
+      const p = me.body.position; if (p.x < 450) m = (m & ~BTN.L) | BTN.R; if (p.x > 1150) m = (m & ~BTN.R) | BTN.L;
+      if (i % 6 === 0) { // a snapshot arrives; until the next one, the browser is on its own
+        const s = NR.unpackSnap(JSON.parse(JSON.stringify(NR.packSnap(sim.snapshot()))));
+        own.tick = s.tick; own.sv = s.sv.slice(); own.tiltWas = s.sv[2]; own.importOwn(0, sim.exportOwn(0));
+        s.pl.forEach((v, k) => { own.planks[k].gone = v < 0 ? 4 : 0; own.planks[k].shake = Math.max(0, v); });
+      }
+      if (stage === 'tug' && i % 200 === 100) sim.tug = r() * 2 - 1;
+      const hp = me.hp; me.hp = 100; sim.fighters[1].hp = 100; sim.props.length = 0; sim.world.bodies.filter((b) => b.collisionFilter.category === 8).forEach((b) => Matter.Composite.remove(sim.world, b));
+      place(sim.fighters[1], 800, -2000);
+      const inp = { 0: { m, a: 0 } }; sim.step(inp); own.step(inp);
+      if (me.st === ST.ACTIVE && own.fighters[0].st === ST.ACTIVE && me.hp === 100 && hp === 100) { const q = own.fighters[0].body.position; worst = Math.max(worst, Math.hypot(q.x - me.body.position.x, q.y - me.body.position.y)); n++; } else i += 5 - (i % 6);
+      if (me.body.position.y > 950) { place(me, 800, 200); i += 5 - (i % 6); }
+    }
+    assert.ok(n > 500 && worst < 6, `${stage}: worst ${worst.toFixed(1)}px over ${n} ticks`);
+  }
 });

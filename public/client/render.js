@@ -87,7 +87,7 @@
       this.unfinished = true;
       const g = this.g, stage = NR.STAGES[info.stage], tick = snap.tick;
       for (const f of snap.f) f.skin = NR.skinOf(info.roster.find((r) => r.id === f.id) || info.roster[0]);
-      const planks = stage.planks.map((def, i) => ({ def, w: def.w, shake: Math.max(0, snap.pl[i]), gone: snap.pl[i] < 0, ...NR.plankAt(def, tick) }));
+      const planks = stage.planks.map((def, i) => ({ def, w: def.w, shake: Math.max(0, snap.pl[i]), gone: snap.pl[i] < 0, ...NR.plankAt(def, tick, snap.sv) }));
       const world = { solids: stage.solids.map(([x, y, w, h]) => ({ x, y, w, h })), planks };
 
       // Limbs and particles run at the simulation's 60 Hz whatever the display does.
@@ -114,7 +114,7 @@
       g.drawImage(b.c, b.x, b.y, b.w, b.h);
 
       art.belts(g, stage, tick);
-      for (const h of stage.hazards) art.hazardBack(g, h, tick);
+      for (const h of stage.hazards) art.hazardBack(g, h, tick, snap.sv);
       for (const p of planks) if (!p.gone) art.plank(g, info.stage, p, tick);
       for (const p of snap.p) art.prop(g, p);
       for (const i of snap.i) art.item(g, i);
@@ -126,14 +126,14 @@
         art.fighter(g, f, rig, tick); g.restore();
       }
       for (const q of snap.b) art.shot(g, q, tick);
-      for (const h of stage.hazards) art.hazardFront(g, h, tick);
+      for (const h of stage.hazards) art.hazardFront(g, h, tick, snap.sv);
       this.fx.draw(g);
       if (o.hud) this.tags(g, snap, info, o);
       this.fx.drawTexts(g);
 
       g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       if (o.hud) { this.hud(g, snap, info); this.banner(g, snap, info); }
-      this.sounds(tick, o, stage);
+      this.sounds(tick, o, stage, snap.sv);
       this.unfinished = false;
     }
 
@@ -244,18 +244,24 @@
       g.restore();
     }
 
-    sounds(tick, o, stage) {
+    sounds(tick, o, stage, sv) {
       const was = this.lastTick || 0; this.lastTick = tick;
       if (!o.hud || tick < was) return;
       for (const [at, name] of [[2, 'tick'], [62, 'tick'], [C.COUNTDOWN, 'go']]) if (was < at && tick >= at) NR.audio.play(name);
       if (tick < C.COUNTDOWN || tick - was > 60) return;
       for (const h of stage.hazards) {
-        if (!['train', 'geyser', 'wind'].includes(h.type)) continue;
-        const a = NR.hazardAt(h, Math.floor(was)), b = NR.hazardAt(h, Math.floor(tick));
+        if (!['train', 'geyser', 'wind', 'ruler', 'sticks', 'floors'].includes(h.type)) continue;
+        const a = NR.hazardAt(h, Math.floor(was), sv), b = NR.hazardAt(h, Math.floor(tick), sv);
         if (h.type === 'train' && !a.warn && b.warn) NR.audio.play('horn');
         if (h.type === 'train' && !a.on && b.on) NR.audio.play('train');
         if (h.type === 'geyser' && !a.on && b.on) NR.audio.play('steam', h.x);
         if (h.type === 'wind' && !a.push && b.push) NR.audio.play('gust');
+        if (h.type === 'ruler' && !a.warn && b.warn) NR.audio.play('bell');
+        if (h.type === 'ruler' && !a.on && b.on) { NR.audio.play('slam', b.x + b.w / 2); this.fx.shake = Math.max(this.fx.shake, 16); }
+        if (h.type === 'sticks' && !a.warn && b.warn) NR.audio.play('clack', sv[1]);
+        if (h.type === 'sticks' && !a.on && b.on) NR.audio.play('splat', sv[1]);
+        if (h.type === 'floors' && a.n !== b.n) NR.audio.play('ding');
+        if (h.type === 'floors' && !a.ride && b.ride) NR.audio.play('hum');
       }
     }
   }

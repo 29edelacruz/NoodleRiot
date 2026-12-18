@@ -125,7 +125,7 @@ test('formbar.json is checked, and anything wrong falls back to the defaults', (
   assert.deepEqual(formbar.cleanConfig({ ownerId: 42, poolId: '76' }).payTo, { id: 76, type: 'pool' }, 'a pool wins over a user');
   for (const poolId of ['76x', 0, -1, 7.5]) assert.equal(formbar.cleanConfig({ ownerId: 42, poolId }).payTo, null, `pool ${poolId}: nobody is paid, rather than someone else`);
   assert.equal(formbar.cleanConfig({}).payTo, null);
-  assert.deepEqual(formbar.loadConfig(path.join(__dirname, '..', 'formbar.json'), { OWNER_ID: '142' }).payTo, { id: 76, type: 'pool' }, 'this game: pool 76, also with an older .env');
+  assert.deepEqual(formbar.loadConfig(path.join(__dirname, '..', 'formbar.json'), {}).payTo, { id: 142, type: 'user' }, 'this game: Formbar user 142');
   assert.deepEqual([formbar.cleanConfig({ entryPer: 'Match' }).entryPer, formbar.cleanConfig({ entryPer: 'x' }).entryPer, formbar.cleanConfig({}).entryPer], ['match', 'time', 'time']);
   assert.equal(formbar.cleanConfig({ apiUrl: 'javascript:alert(1)' }).apiUrl, formbar.DEFAULTS.apiUrl);
   assert.equal(c.entryFee, 10, 'playing costs 10 digipogs unless set');
@@ -245,7 +245,7 @@ test('pay to play: a time-limited entry runs out, and no owner set means nobody 
   assert.ok(a.paidUntil(5) > Date.now());
   const none = new Accounts({ config: { ownerId: null, entryFee: 10 } });
   assert.equal(none.entry(null).ready, false);
-  assert.match(none.entry(null).why, /POOL_ID/);
+  assert.match(none.entry(null).why, /OWNER_ID/);
   assert.equal(new Accounts({ config: { entryFee: 0 } }).mayPlay({ headers: {} }), true, 'free: everyone plays');
 });
 

@@ -178,9 +178,9 @@
     step(inputs) {
       if (this.done) return null;
       const all = Object.assign({}, inputs);
-      for (const id in this.bots) {
-        if (this.sim.fighter(id)) all[id] = this.bots[id].think(this.sim);
-        else delete this.bots[id]; // an enemy that has been cleared away
+      for (const bot of Object.values(this.bots)) { // by bot.id: object keys are text, ids are numbers
+        if (this.sim.fighter(bot.id)) all[bot.id] = bot.think(this.sim);
+        else delete this.bots[bot.id]; // an enemy that has been cleared away
       }
       this.sim.step(all);
       for (const r of this.sim.takeSpawned()) this.addBot(r); // wave survival's enemies

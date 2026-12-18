@@ -202,7 +202,7 @@ class Accounts {
     return {
       ...this.price(), to: this.payee(), matches: id == null ? 0 : this.matchesLeft(id), ready: !c.entryFee || !!c.payTo,
       paid: id == null ? !c.entryFee : this.mayEnter(id), until: Number.isFinite(until) && until > Date.now() ? until : null,
-      why: !c.entryFee || c.payTo ? null : 'Paying to play is not set up on this server yet: its owner sets POOL_ID in .env (or poolId in formbar.json).'
+      why: !c.entryFee || c.payTo ? null : 'Paying to play is not set up on this server yet: its owner sets OWNER_ID in .env (or ownerId in formbar.json).'
     };
   }
 
@@ -215,7 +215,7 @@ class Accounts {
     return {
       ready: !!c.payTo, to: this.payee(), rate: c.coinsPerDigipog,
       packs: c.packs.map((d) => ({ digipogs: d, coins: Math.floor(d * c.coinsPerDigipog) })),
-      why: c.payTo ? null : 'Buying coins is not set up on this server yet: its owner sets POOL_ID in .env (or poolId in formbar.json).'
+      why: c.payTo ? null : 'Buying coins is not set up on this server yet: its owner sets OWNER_ID in .env (or ownerId in formbar.json).'
     };
   }
 

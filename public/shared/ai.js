@@ -73,7 +73,7 @@
       if (sim.navTick === sim.tick) return sim.nav;
       const out = [];
       for (const s of sim.solids) out.push({ x0: s.x, x1: s.x + s.w, y: s.y, thin: false });
-      for (const p of sim.planks) out.push({ x0: p.x, x1: p.x + p.w, y: p.y, thin: true, off: p.gone > 0, bounce: !!p.def.bounce });
+      for (const p of sim.planks) out.push({ x0: p.x, x1: p.x + p.w, y: p.y, sl: p.sl, thin: true, off: p.gone > 0 || (p.def.flip && p.shake > 25), bounce: !!p.def.bounce });
       for (const h of sim.stage.hazards) if (h.type === 'lava') {
         const soon = Math.min(NR.hazardAt(h, sim.tick).y, NR.hazardAt(h, sim.tick + 50).y, NR.hazardAt(h, sim.tick + 100).y);
         for (const s of out) if (s.y > soon - 26) s.hot = true;
@@ -85,15 +85,22 @@
       return out;
     }
 
+    /** Height of a surface at x (the tug of war deck slopes). */
+    yAt(s, x) { return s.sl ? s.y + s.sl * (NR.clamp(x, s.x0, s.x1) - (s.x0 + s.x1) / 2) : s.y; }
+
     /** The surface directly below a point. */
     under(sim, x, y) {
-      let best = null;
-      for (const s of this.surfaces(sim)) if (!s.off && x > s.x0 - 12 && x < s.x1 + 12 && s.y >= y - 8 && (!best || s.y < best.y)) best = s;
+      let best = null, by = 0;
+      for (const s of this.surfaces(sim)) {
+        if (s.off || x <= s.x0 - 12 || x >= s.x1 + 12) continue;
+        const sy = this.yAt(s, x);
+        if (sy >= y - 8 && (!best || sy < by)) { best = s; by = sy; }
+      }
       return best;
     }
 
     canReach(sim, a, b) {
-      const up = a.y - b.y;
+      const mid = (Math.max(a.x0, b.x0) + Math.min(a.x1, b.x1)) / 2, up = this.yAt(a, mid) - this.yAt(b, mid);
       const lift = (C.JUMP * C.JUMP) / (2 * sim.gravity) - 12;
       if (up > lift) return false;
       const gap = Math.max(0, b.x0 - a.x1, a.x0 - b.x1);
@@ -137,7 +144,7 @@
       // In the air: drift to wherever we meant to land.
       if (!here) {
         let d = this.dest;
-        if (!d || d.off || (v.y > 0 && feet > d.y + 12)) {
+        if (!d || d.off || (v.y > 0 && feet > this.yAt(d, p.x) + 12)) {
           d = this.under(sim, p.x, feet);
           if (!d || d.hot) d = this.nearestSafe(sim, f);
         }
@@ -150,6 +157,7 @@
           const below = this.under(sim, p.x, feet);
           if (!below || below.hot) m |= BTN.U;
         }
+        if (p.y > sim.water && this.yAt(d, p.x) < feet) m |= BTN.U; // swim
         if (f.air && this.threatened(sim, f) && this.rand() < this.s.dodge) m |= BTN.U;
         return m;
       }
@@ -182,7 +190,7 @@
       }
 
       const jumping = m & BTN.U;
-      if (!jumping) m = this.mindLedge(p, v, here, m, sim.stage.ice ? 16 : 7);
+      if (!jumping) m = this.mindLedge(p, v, here, m, sim.icy ? 16 : 7);
       m = this.avoidHazards(sim, f, m);
 
       // Pressing against something without moving: jump over it.
@@ -247,18 +255,19 @@
     avoidHazards(sim, f, m) {
       const p = f.body.position;
       for (const h of sim.stage.hazards) {
-        if (['icicles', 'lava', 'train', 'wind'].includes(h.type)) continue; // routes avoid lava and trains
+        if (['icicles', 'lava', 'train', 'wind', 'broth', 'floors', 'tug'].includes(h.type)) continue; // routes avoid lava and trains
         if (h.type === 'geyser') {
           const z = NR.hazardAt(h, sim.tick), mid = h.x + h.w / 2;
           if ((z.warn > 0.3 || z.on) && Math.abs(p.x - mid) < h.w / 2 + 32 && p.y > h.y - h.h - 20 && p.y < h.y) return (m & ~(BTN.L | BTN.R)) | (p.x > mid ? BTN.R : BTN.L);
           continue;
         }
-        const z = NR.hazardAt(h, sim.tick + 16);
+        const z = NR.hazardAt(h, sim.tick + 16, sim.sv);
         if (z.r) {
           const dx = p.x - z.x, dy = p.y - z.y;
           if (Math.hypot(dx, dy) < z.r + 78) return (m & ~(BTN.L | BTN.R | BTN.U)) | (dx > 0 ? BTN.R : BTN.L);
         } else if (z.warn > 0.35 || z.on) {
-          if (z.h > z.w && Math.abs(p.x - z.x - z.w / 2) < 60) return (m & ~(BTN.L | BTN.R)) | (p.x > z.x + z.w / 2 ? BTN.R : BTN.L);
+          const mid = z.x + z.w / 2, away = h.type === 'laser' || Math.abs(mid - C.W / 2) < 360 ? p.x > mid : mid < C.W / 2; // near an end: run inward
+          if (z.h > z.w && Math.abs(p.x - mid) < Math.max(60, z.w / 2 + 26)) return (m & ~(BTN.L | BTN.R)) | (away ? BTN.R : BTN.L);
           if (z.w > z.h && z.on && Math.abs(p.y - z.y) < 60) return m | BTN.U;
         }
       }

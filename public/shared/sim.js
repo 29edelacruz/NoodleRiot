@@ -66,6 +66,10 @@
       this.winner = null;
 
       this.engine = Engine.create({ positionIterations: 8, velocityIterations: 6 });
+      this.sv = [(seed >>> 0) % 9973, C.W / 2, 0]; // see stages.js
+      this.tiltWas = 0; this.tug = 0; // tug of war: last tick's tilt, and where it is heading
+      this.lift = this.stage.hazards.some((h) => h.type === 'floors');
+      this.icy = !!this.stage.ice; this.water = Infinity;
       this.gravity = C.GRAVITY * this.stage.gravity;
       // Matter applies gravity.y * scale * dt^2 per step; solve for our px/step^2.
       this.engine.gravity.y = 1;
@@ -83,7 +87,7 @@
       });
 
       this.planks = this.stage.planks.map((p) => ({
-        def: p, x: p.x, y: p.y, w: p.w, px: p.x, py: p.y, vx: 0, vy: 0,
+        def: p, x: p.x, y: p.y, w: p.w, px: p.x, py: p.y, vx: 0, vy: 0, sl: 0, psl: 0,
         shake: 0, // ticks since a crumbling plank was first stepped on
         gone: 0   // ticks until it grows back; solid when 0
       }));
@@ -153,6 +157,7 @@
     /** Advance one tick. `inputs` maps fighter id -> { m, a }. */
     step(inputs) {
       this.tick++;
+      if (this.lift) this.rideLift();
       this.movePlanks();
 
       for (const f of this.fighters) this.control(f, inputs[f.id] || { m: 0, a: f.aim });
@@ -163,6 +168,7 @@
       for (const b of this.world.bodies) {
         if (b.isStatic) continue;
         if (gust && !(b.nrF && b.nrF.st === ST.ACTIVE)) Body.setVelocity(b, { x: b.velocity.x + gust * 0.1, y: b.velocity.y });
+        if (b.position.y > this.water && !(b.nrF && b.nrF.st === ST.ACTIVE)) Body.setVelocity(b, { x: b.velocity.x * 0.96, y: b.velocity.y * 0.93 - this.gravity * 1.12 }); // things float
         this.capSpeed(b);
         b.nrBottom = lowest(b);
         b.nrVx = b.velocity.x; b.nrVy = b.velocity.y;
@@ -176,6 +182,7 @@
 
       if (this.auth) {
         this.stepHazards();
+        if (this.stage.tug) this.stepTug();
         this.stepMelee();
         this.stepShots();
         this.stepItems();
@@ -200,18 +207,41 @@
       if (s > C.MAX_SPEED) Body.setVelocity(b, { x: (v.x / s) * C.MAX_SPEED, y: (v.y / s) * C.MAX_SPEED });
     }
 
+    /** The elevator: what the floor it is on does to everyone. */
+    rideLift() {
+      const floor = this.floor = NR.floorAt(this.tick, this.sv);
+      const g = C.GRAVITY * this.stage.gravity * (floor.kind === 'moon' && !floor.ride ? 0.4 : 1);
+      if (g !== this.gravity) { this.gravity = g; this.engine.gravity.scale = g / (C.DT * C.DT); }
+      this.icy = floor.kind === 'freeze' && !floor.ride;
+      this.water = NR.waterAt(floor);
+    }
+
+    /** Tug of war: which end is whose. Teams share one; otherwise slots alternate. -1 left, 1 right */
+    tugSide(f) { return (f.enemy ? 1 : f.team !== null ? f.team % 2 : f.slot % 2) ? 1 : -1; }
+
+    stepTug() {
+      this.tug *= 0.9994; // settles level again if nobody gets hurt
+      this.sv[2] = NR.clamp(this.sv[2] + NR.clamp(this.tug - this.sv[2], -0.008, 0.008), -1, 1);
+    }
+
     movePlanks() {
       for (const p of this.planks) {
-        const at = NR.plankAt(p.def, this.tick);
-        const was = NR.plankAt(p.def, this.tick - 1);
+        const at = NR.plankAt(p.def, this.tick, this.sv);
+        const was = NR.plankAt(p.def, this.tick - 1, [this.sv[0], this.sv[1], this.tiltWas]);
+        p.sl = at.sl || 0; p.psl = was.sl || 0;
         p.px = was.x; p.py = was.y; p.x = at.x; p.y = at.y;
         p.vx = at.x - was.x; p.vy = at.y - was.y;
-        if (p.gone > 0) p.gone--;
+        if (p.def.flip) {
+          const k = NR.flipAt(p.def, this.tick), before = p.gone;
+          p.gone = k < 0 ? 2 : 0; p.shake = Math.max(0, k);
+          if (p.gone && !before && this.auth) this.emit('flip', { x: p.x + p.w / 2, y: p.y, w: p.w });
+        } else if (p.gone > 0) p.gone--;
         else if (p.shake > 0 && ++p.shake > 45) {
           p.shake = 0; p.gone = 300;
           this.emit('crumble', { x: p.x + p.w / 2, y: p.y, w: p.w });
         }
       }
+      this.tiltWas = this.sv[2];
     }
 
     // ---------------------------------------------------------------- fighter
@@ -301,14 +331,16 @@
 
     move(f, m, pressed) {
       const b = f.body, held = NR.WEAPONS[f.weapon];
-      const ice = this.stage.ice && f.ground;
+      const ice = this.icy && f.ground, wet = b.position.y > this.water;
       let vx = b.velocity.x, vy = b.velocity.y;
+      if (wet) { vy = vy * 0.93 - this.gravity * 0.5; f.air = 1; } // swimming: every press is a stroke
       const dir = f.stun > 0 ? 0 : (m & BTN.R ? 1 : 0) - (m & BTN.L ? 1 : 0);
       if (f.stun > 0) f.stun--;
 
       // Horizontal: ease toward the target speed, relative to what we stand on.
       let top = C.RUN * ((held && held.slow) || 1) * (f.ch & NR.CHEAT.FAST ? 1.75 : 1) * (f.pwm & 1 ? 1.35 : 1);
       if (f.atk && f.ground) top *= 0.72;
+      if (wet) top *= 0.8;
       const wind = this.wind();
       const base = f.ground ? f.gvx + wind * 1.4 : wind * 4.5;
       const target = base + dir * top;
@@ -335,7 +367,7 @@
         this.emit('jump', { id: f.id, x: b.position.x + f.wallDir * HALF_W, y: b.position.y });
       } else if (f.jbuf && f.air && !f.ground && !f.coyote && f.stun === 0) {
         // Second jump. For a moment after it, being hit does not knock you over (see damage).
-        vy = Math.min(vy, -C.JUMP2 * moon);
+        vy = Math.min(vy, -C.JUMP2 * moon * (wet ? 0.8 : 1));
         f.jbuf = f.air = 0; f.canCut = true;
         if (f.ch & NR.CHEAT.JUMP) f.air = 1; // moon jump: as many as you like
         f.brace = C.SAVE + Math.min(6, f.rewind); f.saved = false; // you saw the attack that much later
@@ -348,7 +380,7 @@
       if (!f.ground && f.wallT > 4 && dir === f.wallDir && vy > 2.6) vy = 2.6;
       if (m & BTN.D) {
         if (!f.ground && vy > -4) vy += 0.45;
-        if (f.plank && f.ground && pressed & BTN.D) { f.drop = 9; f.plank = null; f.ground = 0; f.coyote = 0; }
+        if (f.plank && !f.plank.def.deck && f.ground && pressed & BTN.D) { f.drop = 9; f.plank = null; f.ground = 0; f.coyote = 0; }
       }
       if (f.drop > 0) f.drop--;
       Body.setVelocity(b, { x: vx, y: vy });
@@ -475,10 +507,14 @@
       for (const p of this.planks) {
         if (p.gone) continue;
         if (b.position.x < p.x - 6 || b.position.x > p.x + p.w + 6) continue;
-        if (b.velocity.y - p.vy < -0.01) continue;              // moving up through it
-        if (b.nrBottom > p.py + 5 || bottom < p.y - 0.5) continue; // not crossing from above
-        const impact = b.velocity.y - p.vy;
-        Body.setPosition(b, { x: b.position.x, y: b.position.y + (p.y - bottom) });
+        // Its surface under the body, now and a tick ago, and how fast that moves (the deck slopes).
+        const x = b.position.x, top = NR.surfaceY(p, x);
+        const was = p.psl ? p.py + p.psl * (NR.clamp(x - b.velocity.x, p.px, p.px + p.w) - p.px - p.w / 2) : p.py;
+        const pvy = p.vy + (p.sl - p.psl) * (x - p.x - p.w / 2), rise = pvy + b.velocity.x * p.sl;
+        if (b.velocity.y - rise < -0.01) continue;              // moving up through it
+        if (b.nrBottom > was + 5 || bottom < top - 0.5) continue; // not crossing from above
+        const impact = b.velocity.y - rise;
+        Body.setPosition(b, { x, y: b.position.y + (top - bottom) });
 
         if (p.def.bounce && impact > 3 && !(f && f.st === ST.ACTIVE && f.prev & BTN.D)) { // hold down to land softly
           Body.setVelocity(b, { x: b.velocity.x, y: f && f.st === ST.ACTIVE ? -p.def.bounce : -Math.min(impact * 0.8, p.def.bounce) });
@@ -486,17 +522,17 @@
           return;
         }
         if (f && f.st === ST.ACTIVE) {
-          Body.setVelocity(b, { x: b.velocity.x, y: p.vy });
-          f.ground = 1; f.plank = p; f.gvx = p.vx; f.gvy = p.vy;
+          Body.setVelocity(b, { x: b.velocity.x, y: rise });
+          f.ground = 1; f.plank = p; f.gvx = p.vx + (p.sl / NR.TUG.SLOPE) * NR.TUG.SLIDE; f.gvy = pvy;
         } else {
           // Tumbling bodies: bounce a little, rub, and topple onto a flat side.
           let sx = 0, n = 0;
-          for (const v of b.vertices) if (v.y > p.y - 1.5) { sx += v.x; n++; }
+          for (const v of b.vertices) if (v.y > top - 1.5) { sx += v.x; n++; }
           const arm = n ? sx / n - b.position.x : 0;
-          const grip = this.stage.ice ? 0.98 : 0.86;
+          const grip = this.icy ? 0.98 : 0.86;
           Body.setVelocity(b, {
-            x: p.vx + (b.velocity.x - p.vx) * grip,
-            y: p.vy - (impact > 3 ? impact * 0.3 : 0)
+            x: p.vx + (b.velocity.x - p.vx) * grip + p.sl * 3,
+            y: rise - (impact > 3 ? impact * 0.3 : 0)
           });
           const torque = (arm * (this.gravity + impact * 0.25) * b.mass) / b.inertia;
           Body.setAngularVelocity(b, (b.angularVelocity - torque) * 0.9);
@@ -513,7 +549,7 @@
         if (!f.wasGround && b.nrVy > 5) this.emit('land', { id: f.id, x: b.position.x, y: b.position.y + HALF_H, v: b.nrVy });
       } else if (f.st === ST.RAGDOLL || f.st === ST.DEAD) {
         // Limp bodies drag along the floor rather than rolling away like logs.
-        if (f.ground && !this.stage.ice) {
+        if (f.ground && !this.icy) {
           Body.setVelocity(b, { x: b.velocity.x * 0.82, y: b.velocity.y });
           Body.setAngularVelocity(b, b.angularVelocity * 0.8);
         }
@@ -573,6 +609,7 @@
         if (by !== null && by !== undefined && by !== f.id) {
           f.lastHitBy = by; f.lastHitT = this.tick;
           const s = this.fighter(by); if (s) s.dealt += dealt;
+          if (this.stage.tug) this.tug = NR.clamp(this.tug + (this.tugSide(f) * dealt) / 110, -1, 1);
         }
       }
       const p = at || b.position;
@@ -716,7 +753,9 @@
           }
           continue;
         }
-        const z = NR.hazardAt(h, this.tick);
+        const z = NR.hazardAt(h, this.tick, this.sv);
+        if (h.type === 'sticks' && z.t === 0) this.sv[1] = this.laziest(); // they strike there in a moment
+        if (z.kind === 'arms' && !z.ride && z.t % 50 === 20 && NR.DROP_RATES[this.rules.drops].k && this.items.length < 14) this.dropWeapon();
         if (!z.on) continue;
 
         for (const f of this.fighters) {
@@ -728,7 +767,7 @@
             const dx = p.x - z.x, dy = p.y - z.y, d = Math.hypot(dx, dy) || 1;
             const ball = h.type === 'ball';
             f.hazardCd = 24;
-            const before = NR.hazardAt(h, this.tick - 1);
+            const before = NR.hazardAt(h, this.tick - 1, this.sv);
             this.damage(f, ball ? 18 : 30, (dx / d) * (ball ? 12 : 11) + (z.x - before.x) * 0.8, (dy / d) * 9 - 7, null, h.type);
           } else {
             const half = Math.abs(Math.cos(f.body.angle)) * CORE + HALF_W;
@@ -737,6 +776,9 @@
             if (h.type === 'lava') this.damage(f, 34, (800 - p.x) * 0.008, -19, null, 'lava');
             else if (h.type === 'geyser') this.damage(f, 11, (this.rand() - 0.5) * 5, -17, null, 'geyser');
             else if (h.type === 'train') this.damage(f, 36, z.dir * 15, -12, null, 'train');
+            else if (h.type === 'ruler') this.damage(f, 32, (p.x < z.x + z.w / 2 ? -1 : 1) * 9, -13, null, 'ruler');
+            else if (h.type === 'sticks') this.damage(f, 20, (800 - p.x) * 0.008, -23, null, 'sticks'); // plucked out, and dropped
+            else if (h.type === 'broth') this.damage(f, 15, (800 - p.x) * 0.006, -18, null, 'broth');
             else this.damage(f, 40, (this.rand() - 0.5) * 12, -11, null, 'laser');
           }
         }
@@ -745,8 +787,9 @@
           const p = o.body.position;
           const inside = z.r ? Math.hypot(p.x - z.x, p.y - z.y) < z.r + 14 : p.x > z.x && p.x < z.x + z.w && p.y > z.y && p.y < z.y + z.h;
           if (!inside) continue;
-          if (h.type === 'lava') { o.dead = true; this.emit('sizzle', { x: p.x, y: z.y }); }
-          else if (h.type === 'geyser') Body.setVelocity(o.body, { x: o.body.velocity.x, y: -11 });
+          if (h.type === 'lava' || h.type === 'broth') { o.dead = true; this.emit('sizzle', { x: p.x, y: z.y }); }
+          else if (h.type === 'geyser' || h.type === 'sticks') Body.setVelocity(o.body, { x: o.body.velocity.x, y: -11 });
+          else if (h.type === 'ruler') { if (z.t % 12 === 0) Body.setVelocity(o.body, { x: (p.x < z.x + z.w / 2 ? -1 : 1) * 6, y: -9 }); }
           else if (h.type === 'train') Body.setVelocity(o.body, { x: z.dir * 17, y: -7 });
           else if (z.r) {
             const dx = p.x - z.x, dy = p.y - z.y, d = Math.hypot(dx, dy) || 1;
@@ -755,6 +798,17 @@
           }
         }
       }
+    }
+
+    /** Where the fighter is who has moved least lately. */
+    laziest() {
+      let x = C.W / 2, least = Infinity;
+      for (const f of this.fighters) {
+        if (f.st >= ST.DEAD) continue;
+        const p = f.body.position, d = f.hist.length ? Math.hypot(p.x - f.hist[0], p.y - f.hist[1]) : 0;
+        if (d < least) { least = d; x = NR.clamp(Math.round(p.x), 60, C.W - 60); }
+      }
+      return x;
     }
 
     // ------------------------------------------------------------ projectiles
@@ -1070,7 +1124,10 @@
       if (!k) return null;
       const spots = [...this.solids, ...this.planks.filter((p) => !p.gone)];
       const s = spots[Math.floor(this.rand() * spots.length)];
-      const it = this.addItem(k, s.x + s.w * (0.2 + this.rand() * 0.6), -60);
+      let x = s.x + s.w * (0.2 + this.rand() * 0.6);
+      // Tug of war: most land at the low end, to help whoever is losing.
+      if (Math.abs(this.sv[2]) > 0.25 && this.rand() < 0.65) x = C.W / 2 + Math.sign(this.sv[2]) * (230 + this.rand() * 260);
+      const it = this.addItem(k, x, -60);
       it.chute = true;
       Body.setAngle(it.body, (this.rand() - 0.5) * 0.4);
       return it;
@@ -1408,7 +1465,8 @@
         p: this.props.map((p) => ({ id: p.id, k: p.kind, x: p.body.position.x, y: p.body.position.y, a: p.body.angle })),
         b: this.shots.map((s) => ({ id: s.id, k: s.k, x: s.x, y: s.y, vx: s.vx, vy: s.vy, m: s.mode })),
         // crumbling planks: -1 gone, otherwise how long they have been shaking
-        pl: this.planks.map((p) => (p.gone ? -1 : p.shake))
+        pl: this.planks.map((p) => (p.gone ? -1 : p.shake)),
+        sv: [this.sv[0], this.sv[1], Math.round(this.sv[2] * 1000) / 1000]
       };
     }
 

@@ -795,7 +795,7 @@
         h('h3', {}, 'Price to play'),
         h('p', {}, `Now: ${cost(E)}.`, E.changed ? ` The server’s own settings say ${cost(E.base)}.` : ''),
         perChips,
-        E.fee && !E.ready ? h('div', { class: 'note bad' }, h('p', {}, 'Nobody can pay yet: no POOL_ID is set on this server.')) : null,
+        E.fee && !E.ready ? h('div', { class: 'note bad' }, h('p', {}, 'Nobody can pay yet: no OWNER_ID is set on this server.')) : null,
         h('div', { class: 'row price-row' }, feeBox, per === 'match' ? null : hoursBox),
         h('div', { class: 'row' }, btn('Save price', setPrice, 'btn small go'), E.changed ? btn('Back to server settings', () => sendPrice({ reset: true }, E.base), 'btn small') : null),
         h('p', { class: 'fine' }, per === 'match' ? 'Players pay for one or more matches with their PIN, and each online match they fight in uses one up, bots or not. One stopped in its first 30 seconds is given back. Whoever paid for hours keeps them.'

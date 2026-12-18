@@ -19,7 +19,7 @@
   const POW = [1, 10, 100, 1000];
 
   NR.packSnap = (s) => {
-    const out = { k: s.tick, o: s.over, w: s.win, pl: s.pl, wv: s.wv };
+    const out = { k: s.tick, o: s.over, w: s.win, pl: s.pl, wv: s.wv, sv: s.sv };
     for (const key in SHAPES) {
       out[key] = s[key].map((e) => SHAPES[key].map(([name, dp]) => (dp === null ? e[name] : Math.round(e[name] * POW[dp]) / POW[dp])));
     }
@@ -27,7 +27,7 @@
   };
 
   NR.unpackSnap = (d) => {
-    const s = { tick: d.k, over: d.o, win: d.w, pl: d.pl, wv: d.wv || 0 };
+    const s = { tick: d.k, over: d.o, win: d.w, pl: d.pl, wv: d.wv || 0, sv: d.sv || NR.NO_SV };
     for (const key in SHAPES) {
       s[key] = d[key].map((arr) => {
         const e = {};
@@ -42,7 +42,7 @@
   NR.lerpSnap = (a, b, t) => {
     if (a === b || t <= 0) return a;
     if (t >= 1) return b;
-    const out = { tick: NR.lerp(a.tick, b.tick, t), over: b.over, win: b.win, pl: b.pl, wv: b.wv };
+    const out = { tick: NR.lerp(a.tick, b.tick, t), over: b.over, win: b.win, pl: b.pl, wv: b.wv, sv: [b.sv[0], (t < 0.5 ? a : b).sv[1], NR.lerp(a.sv[2], b.sv[2], t)] };
     for (const key in SHAPES) {
       const old = new Map(a[key].map((e) => [e.id, e]));
       out[key] = [];

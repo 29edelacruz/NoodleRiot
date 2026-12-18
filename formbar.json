@@ -1,6 +1,6 @@
 {
   "server": "formbeta",
-  "poolId": 76,
+  "ownerId": 142,
   "coinsPerDigipog": 10,
   "packs": [10, 25, 50, 100],
   "entryFee": 10,

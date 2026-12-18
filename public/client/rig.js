@@ -209,7 +209,7 @@
     }
     for (const p of world.planks) {
       if (p.gone || q.x < p.x || q.x > p.x + p.w) continue;
-      const depth = q.y + r - p.y;
+      const depth = q.y + r - NR.surfaceY(p, q.x);
       if (depth > 0 && depth < 14) { q.y -= depth; q.x = NR.lerp(q.x, q.ox, 0.25); }
     }
   }

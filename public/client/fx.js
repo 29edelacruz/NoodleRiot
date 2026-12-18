@@ -101,6 +101,7 @@
         case 'clank': play('hit', e.x); this.burst(5, e.x, e.y, { v: 6, size: 6, life: 24, shape: 'box', color: '#d99550' }); this.bump(3); break;
         case 'smash': case 'break': play('smash', e.x); this.burst(13, e.x, e.y, { v: 9, size: 13, life: 46, shape: 'box', color: '#d99550', outline: true }); break;
         case 'crack': play('crack', e.x); this.burst(6, e.x, e.y, { v: 4, size: 6, life: 24, color: '#f1fcff' }); break;
+        case 'flip': play('splat', e.x); this.burst(14, e.x, e.y + 60, { v: 8, size: 9, life: 34, color: '#e8973a', a: -Math.PI / 2, cone: 1.4 }); break;
         case 'crumble': play('smash', e.x); for (let i = 0; i < 16; i++) this.add({ x: e.x + rnd(-e.w / 2, e.w / 2), y: e.y, vx: rnd(-2, 2), vy: rnd(-3, 1), shape: 'box', size: rnd(8, 18), life: 50, color: '#e4fbff', outline: true }); break;
         case 'sizzle': play('sizzle', e.x); this.burst(8, e.x, e.y, { v: 7, size: 9, life: 30, a: -Math.PI / 2, cone: 0.7, color: '#ffb02e' }); break;
         case 'spawn': play('pickup', e.x); this.rings.push({ x: e.x, y: e.y, r: 60, age: 0, life: 18 }); break;
