@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#140f1c">
+<title>Noodle Riot: pay to play</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  html, body { overflow: auto; }
+  .screen.center { position: fixed; }
+  .pay input { width: 100%; max-width: 240px; background: var(--ink-3); border: 0; border-bottom: 3px solid var(--line); padding: 8px 12px; font-size: 22px; letter-spacing: .2em; border-radius: 3px; }
+  .pay .price { font: 64px var(--display); color: var(--yellow); line-height: 1; margin: 10px 0 2px; }
+</style>
+</head>
+<body>
+<!-- Shown in place of the game until this browser's Formbar login has paid (server.js). -->
+<section class="screen center still pay" id="pay">
+  <h2>Noodle Riot</h2>
+  <p class="lead">Loading…</p>
+</section>
+<script src="/pay.js"></script>
+</body>
+</html>

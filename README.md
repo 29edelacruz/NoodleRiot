@@ -87,12 +87,13 @@ One PC runs a small Node.js server that serves the game page and runs every matc
 ### Start the server
 1. Install **Node.js 18 or newer** from <https://nodejs.org>.
 2. In this folder, double-click **`start-host.bat`** (Windows) or run **`./start-host.sh`** (macOS/Linux).
-   It installs the one dependency the first time, starts the server and opens the game.
+   It installs what it needs the first time, builds the obfuscated copy of the game (see below), starts the server and opens the game.
    Or, by hand:
    ```
    npm install
-   node server.js          # port 3000
-   node server.js 4000     # or another port
+   npm start               # build, then serve the obfuscated copy on port 3000
+   node dist/server.js 4000   # after a build: another port
+   npm run dev             # the readable source as it is, for working on the game
    ```
 3. If Windows asks whether Node.js may use the network, allow it on **private networks**.
 4. Open <http://localhost:3000>. **Host online** lists the address friends should use, e.g. `192.168.1.20:3000`. The server window prints it too.
@@ -113,8 +114,18 @@ Whoever plays on the server PC itself (through `localhost`) can also **Close** a
 
 **Leaving by mistake.** Whoever leaves a lobby, closes or reloads the page, or loses their connection keeps their place for **30 seconds**. Their fighter waits for them, shown as *Away* on the lobby screen. Coming back in time (reloading the page, the game reconnecting by itself, or **Go back** in the lobby list) gives them the same fighter, mid-match included. After 30 seconds a bot finishes their fight and the slot frees up. Nobody is kept waiting for when the host removed them, the owner disconnected them, or they were banned.
 
+### Obfuscated code
+What the host serves is an obfuscated copy of the game, made by `build.js` into `dist/` (not in git): every script, the server's, the page's and the Matter.js physics library alike, is run through [javascript-obfuscator](https://github.com/javascript-obfuscator/javascript-obfuscator): every name renamed, every string encoded, and the control flow scrambled (except in the physics, which runs 60 times a second and would slow down several times over). Matter.js keeps its licence line, as its MIT licence asks. The HTML and CSS lose their comments and spacing. The readable source stays in this folder; change it, then build again (`npm run build`, or just restart with `start-host`). `dist/server.js` reads `formbar.json` and keeps `accounts.json` and `bans.json` in this folder, so nothing is lost between builds.
+
+Obfuscation makes the code hard to read, not impossible; what makes people pay is that the server checks every payment itself (below).
+
+### Pay to play: 10 digipogs
+Playing on a server costs **10 digipogs**. Until someone has logged in with Formbar and paid, the server shows them a pay page in place of the game, will not send them the game's scripts, and will not let them connect to play. They log in, type their digipog PIN, and the digipogs go to the game's owner (a Formbar exchange, like buying coins below). Paying once lets them play for good, unless `entryHours` says otherwise. Whoever plays on the server PC itself (through `localhost`) never pays. Nor do the Formbar users listed in `freePlayers`, once they log in.
+
+This needs `ownerId` set in `formbar.json` (below); until it is, nobody but the server PC can play. A copy of the game opened from its files (`public/index.html`) is not served by anyone, so nothing can charge for it: hand out the server's address, not the files.
+
 ### Formbar login, coins and the shop
-Players can **log in with Formbar** (main menu → **Shop**). Logging in is optional; without it you just do not earn coins.
+Players **log in with Formbar** to pay to play (above), and to keep coins (main menu → **Shop**).
 
 - **Earning**: an online match played to the end, against at least one other person, pays 5 coins, plus 2 per KO, 3 per round won and 10 for winning, up to 50. Matches where you used the owner's cheats do not pay. The numbers are in `public/shared/shop.js`.
 - **Buying coins with digipogs**: pick an amount, type your digipog PIN, **Buy**. The digipogs go to the game's owner on Formbar (a Formbar *exchange* in the player's name; Formbar may take its tax) and the coins arrive straight away. Completed payments cannot be refunded.
@@ -124,7 +135,10 @@ Setting it up, in `formbar.json` next to `server.js` (restart the server after c
 
 | Setting | What it is |
 |---|---|
-| `ownerId` | **Your** Formbar user id: the account digipogs are paid to. Until it is set, buying is switched off (logging in and earning still work). |
+| `ownerId` | **Your** Formbar user id: the account digipogs are paid to. Until it is set, paying (to play, or for coins) is switched off, and only the server PC can play. |
+| `entryFee` | Digipogs to play (10). `0` makes playing free. |
+| `entryHours` | How long one entry lasts, in hours. `0` (the default): pay once, play for good. |
+| `freePlayers` | Formbar user ids who play free once logged in (142, 100 and 130). |
 | `coinsPerDigipog` | Coins for each digipog (10). |
 | `packs` | The digipog amounts on offer (10, 25, 50, 100). |
 | `clientUrl`, `apiUrl` | Where Formbar is: `formbeta.yorktechapps.com` for logging in, `formbarapi.yorktechapps.com` for its API. |
@@ -176,10 +190,12 @@ load-shared.js       loads the shared game code into Node
 moderation.js        spotting inappropriate names
 accounts.js          Formbar logins, coins and the shop, on the server
 formbar.js           talking to Formbar: whose login a token is, and paying in digipogs
-formbar.json         Formbar settings: who digipogs are paid to, coins per digipog
+formbar.json         Formbar settings: who digipogs are paid to, the entry fee, coins per digipog
+build.js             makes the obfuscated copy in dist/, which is what the host serves
 admin-setup.js       makes the owner's key
 public/
   index.html         open this to play locally
+  pay.html, pay.js   the pay-to-play page, served in place of the game until someone has paid
   shared/            game rules, identical in browser and server
     core.js          constants and maths helpers
     owner.js         the owner's key hash, cheats, SHA-256

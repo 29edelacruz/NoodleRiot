@@ -1,13 +1,17 @@
 /*
  * accounts.js: Formbar logins, coins and the shop, on the server.
  *
- * Logging in is optional: anyone can still play. Logged-in players keep coins, earned
+ * Playing on a server costs entryFee digipogs (formbar.json; 0 makes it free), paid
+ * once, or again every entryHours. The Formbar users in freePlayers play free once
+ * logged in, and so does the server's own PC (server.js
+ * decides who is let in, with mayPlay). Logged-in players keep coins, earned
  * in online matches (see NR.coinsFor in public/shared/shop.js) or bought with
  * digipogs, and whatever they buy in the shop.
  *
  *   GET  /login           off to Formbar to log in; Formbar sends the browser back here
  *   GET  /logout
  *   GET  /api/me          who this browser is logged in as, their coins, what is on offer
+ *   POST /api/pay-entry   { pin }: pay the entry fee (formbar.json's entryFee) to play
  *   POST /api/buy-coins   { digipogs, pin }: pay digipogs to the owner, get coins
  *   POST /api/shop/buy    { item }: spend coins
  *
@@ -44,7 +48,7 @@ class Accounts {
   constructor(o = {}) {
     this.file = o.file || null;
     this.cfg = formbar.cleanConfig(o.config);
-    this.users = {};          // Formbar id -> { id, name, coins, earned, items, bought: [{ at, digipogs, coins, exchange }] }
+    this.users = {};          // Formbar id -> { id, name, coins, earned, items, bought: [{ at, digipogs, coins, exchange }], entries: [{ at, digipogs, exchange }] }
     this.logins = {};         // hash of the cookie -> { id, until }
     this.tokens = new Map();  // hash of the cookie -> { token, until }: Formbar's login token, for paying
     this.busy = new Set();    // ids with a payment on its way
@@ -81,6 +85,7 @@ class Accounts {
 
   user(id) {
     if (!this.users[id]) this.users[id] = { id, name: '', coins: 0, earned: 0, items: [], bought: [] };
+    if (!Array.isArray(this.users[id].entries)) this.users[id].entries = [];
     return this.users[id];
   }
 
@@ -101,6 +106,34 @@ class Accounts {
   view(id) {
     const u = this.users[id];
     return u ? { id: u.id, name: u.name, coins: u.coins, earned: u.earned, items: u.items.slice() } : null;
+  }
+
+  // ---- the entry fee
+
+  /** Until when (ms) player `id` may play: Infinity for good, 0 if they have not paid. */
+  paidUntil(id) {
+    if (!this.cfg.entryFee || this.cfg.freePlayers.includes(Number(id))) return Infinity; // free for everyone, or for them
+    const u = this.users[id], list = u && Array.isArray(u.entries) ? u.entries : [];
+    if (!list.length) return 0;
+    if (!this.cfg.entryHours) return Infinity;
+    return Math.max(...list.map((e) => e.at)) + this.cfg.entryHours * 36e5;
+  }
+
+  /** Whether this request may play: from a paid-up login (or the fee is 0). */
+  mayPlay(req) {
+    if (!this.cfg.entryFee) return true;
+    const l = this.loginOf(req);
+    return !!l && this.paidUntil(l.id) > Date.now();
+  }
+
+  /** What the entry fee is here, and where this player stands. */
+  entry(id) {
+    const c = this.cfg, until = id == null ? 0 : this.paidUntil(id);
+    return {
+      fee: c.entryFee, hours: c.entryHours, ready: !c.entryFee || !!c.ownerId,
+      paid: until > Date.now(), until: Number.isFinite(until) && until > Date.now() ? until : null,
+      why: !c.entryFee || c.ownerId ? null : 'Paying to play is not set up on this server yet: its owner puts their Formbar user id in formbar.json.'
+    };
   }
 
   /** What can be bought with digipogs here. */
@@ -140,16 +173,17 @@ class Accounts {
     if (p === '/logout' && req.method === 'GET') { this.logout(req, res); return true; }
     if (p === '/api/me' && req.method === 'GET') {
       const l = this.loginOf(req);
-      json(res, 200, { account: l && this.view(l.id), offer: this.offer(), shop: NR.SHOP });
+      json(res, 200, { account: l && this.view(l.id), offer: this.offer(), entry: this.entry(l ? l.id : null), shop: NR.SHOP });
       return true;
     }
-    if ((p === '/api/buy-coins' || p === '/api/shop/buy') && req.method === 'POST') {
+    const posts = { '/api/buy-coins': 'buyCoins', '/api/shop/buy': 'buyItem', '/api/pay-entry': 'payEntry' };
+    if (posts[p] && req.method === 'POST') {
       // Only this game's own page may ask: a browser always says where a POST comes from.
       const from = req.headers.origin;
       let same = false;
       try { same = !from || new URL(from).host === req.headers.host; } catch (e) { /* bad Origin */ }
       if (!same || !/^application\/json\b/.test(req.headers['content-type'] || '')) { json(res, 403, { ok: false, msg: 'Not allowed.' }); return true; }
-      readBody(req).then((body) => (p === '/api/buy-coins' ? this.buyCoins(req, body) : this.buyItem(req, body)))
+      readBody(req).then((body) => this[posts[p]](req, body))
         .then((out) => json(res, 200, out), () => json(res, 400, { ok: false, msg: 'That request did not make sense.' }));
       return true;
     }
@@ -185,7 +219,7 @@ class Accounts {
     this.flush();
     console.log(`  ${who.name} logged in with Formbar`);
     res.writeHead(302, {
-      Location: '/#shop', 'Cache-Control': 'no-store',
+      Location: this.mayPlay({ headers: { cookie: `${COOKIE}=${sid}` } }) ? '/#shop' : '/', 'Cache-Control': 'no-store',
       'Set-Cookie': `${COOKIE}=${sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${LOGIN_DAYS * 86400}${secure ? '; Secure' : ''}`
     }).end();
   }
@@ -196,39 +230,63 @@ class Accounts {
     res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store', 'Set-Cookie': `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0` }).end();
   }
 
-  /** Pay digipogs to the owner and get coins. */
-  async buyCoins(req, body) {
+  /**
+   * Take `digipogs` from the logged-in player with their PIN, then run `done(exchangeId)`.
+   * Checks the login, the PIN's shape and lockout, and that one payment runs at a time.
+   */
+  async charge(req, digipogs, pinIn, reason, done) {
     const l = this.loginOf(req);
     if (!l) return { ok: false, login: true, msg: 'Log in with Formbar first.' };
-    const offer = this.offer(), id = l.id;
-    if (!offer.ready) return { ok: false, msg: offer.why };
-    const digipogs = Number(body.digipogs), pin = String(body.pin || '');
-    if (!this.cfg.packs.includes(digipogs)) return { ok: false, msg: 'That is not one of the amounts on offer.' };
+    const id = l.id, pin = String(pinIn || '');
     if (!/^\d{4,6}$/.test(pin)) return { ok: false, msg: 'Your digipog PIN is 4 to 6 digits.' };
     const t = this.tokens.get(l.key);
-    if (!t || t.until < Date.now() + 15000) return { ok: false, login: true, msg: 'To buy, log in with Formbar again (it only lets the game pay for a while after you log in).' };
+    if (!t || t.until < Date.now() + 15000) return { ok: false, login: true, msg: 'To pay, log in with Formbar again (it only lets the game pay for a while after you log in).' };
     const recent = (this.fails[id] || []).filter((at) => Date.now() - at < PIN_LOCK_MIN * 6e4);
     this.fails[id] = recent;
     if (recent.length >= PIN_TRIES) return { ok: false, msg: `Too many wrong PINs. Try again in ${PIN_LOCK_MIN} minutes.` };
-    if (this.busy.has(id)) return { ok: false, msg: 'Your last purchase is still going through.' };
+    if (this.busy.has(id)) return { ok: false, msg: 'Your last payment is still going through.' };
 
     this.busy.add(id);
     try {
-      const coins = Math.floor(digipogs * this.cfg.coinsPerDigipog);
-      const { exchangeId } = await formbar.pay(this.cfg, t.token, id, digipogs, pin, `Noodle Riot: ${coins} coins`);
-      const u = this.user(id);
-      if (u.bought.some((b) => b.exchange === exchangeId)) return { ok: true, msg: 'Already added.', account: this.view(id) };
-      u.bought.push({ at: Date.now(), digipogs, coins, exchange: exchangeId });
-      this.addCoins(id, coins, 'bought');
-      this.flush();
-      console.log(`  ${u.name} bought ${coins} coins for ${digipogs} digipogs (exchange ${exchangeId})`);
-      return { ok: true, msg: `You paid ${digipogs} digipogs and got ${coins} coins.`, account: this.view(id) };
+      const { exchangeId } = await formbar.pay(this.cfg, t.token, id, digipogs, pin, reason);
+      return done(this.user(id), exchangeId);
     } catch (e) {
-      if (!(e instanceof formbar.FormbarError)) { console.error('  Buying coins failed:', e); return { ok: false, msg: 'Something went wrong. Nothing was added; check your digipogs on Formbar.' }; }
+      if (!(e instanceof formbar.FormbarError)) { console.error('  A payment failed:', e); return { ok: false, msg: 'Something went wrong. Nothing was added; check your digipogs on Formbar.' }; }
       if (e.status === 401 && !e.relogin) this.fails[id].push(Date.now());
       if (e.relogin) this.tokens.delete(l.key);
       return { ok: false, login: e.relogin || undefined, msg: e.message };
     } finally { this.busy.delete(id); }
+  }
+
+  /** Pay the entry fee to the owner, to play. */
+  async payEntry(req, body) {
+    const l = this.loginOf(req), fee = this.cfg.entryFee;
+    if (!fee) return { ok: true, msg: 'Playing here is free.', entry: this.entry(l ? l.id : null) };
+    if (!this.cfg.ownerId) return { ok: false, msg: this.entry(null).why };
+    if (l && this.paidUntil(l.id) > Date.now()) return { ok: true, msg: 'You have already paid.', entry: this.entry(l.id) };
+    return this.charge(req, fee, body.pin, `Noodle Riot: entry`, (u, exchangeId) => {
+      if (!u.entries.some((e) => e.exchange === exchangeId)) u.entries.push({ at: Date.now(), digipogs: fee, exchange: exchangeId });
+      this.flush();
+      console.log(`  ${u.name} paid ${fee} digipogs to play (exchange ${exchangeId})`);
+      return { ok: true, msg: `You paid ${fee} digipogs. Have fun!`, entry: this.entry(u.id), account: this.view(u.id) };
+    });
+  }
+
+  /** Pay digipogs to the owner and get coins. */
+  async buyCoins(req, body) {
+    const offer = this.offer(), digipogs = Number(body.digipogs);
+    if (!this.loginOf(req)) return { ok: false, login: true, msg: 'Log in with Formbar first.' };
+    if (!offer.ready) return { ok: false, msg: offer.why };
+    if (!this.cfg.packs.includes(digipogs)) return { ok: false, msg: 'That is not one of the amounts on offer.' };
+    const coins = Math.floor(digipogs * this.cfg.coinsPerDigipog);
+    return this.charge(req, digipogs, body.pin, `Noodle Riot: ${coins} coins`, (u, exchangeId) => {
+      if (u.bought.some((b) => b.exchange === exchangeId)) return { ok: true, msg: 'Already added.', account: this.view(u.id) };
+      u.bought.push({ at: Date.now(), digipogs, coins, exchange: exchangeId });
+      this.addCoins(u.id, coins, 'bought');
+      this.flush();
+      console.log(`  ${u.name} bought ${coins} coins for ${digipogs} digipogs (exchange ${exchangeId})`);
+      return { ok: true, msg: `You paid ${digipogs} digipogs and got ${coins} coins.`, account: this.view(u.id) };
+    });
   }
 
   /** Spend coins on something from NR.SHOP. */
@@ -267,4 +325,4 @@ function readBody(req) {
   });
 }
 
-module.exports = { Accounts, COOKIE };
+module.exports = { Accounts, COOKIE, json };

@@ -209,7 +209,8 @@
 
   function stagePicker(current, onPick, canEdit) {
     return h('div', { class: 'stages' },
-      ['random', ...NR.STAGE_IDS].map((id) => h('button', {
+      // Owner-only stages (the Test Lab) are listed only for the owner.
+      ['random', ...NR.STAGE_IDS.filter((id) => !NR.STAGES[id].owner || id === current || NR.app.canCheat())].map((id) => h('button', {
         class: 'stage' + (current === id ? ' on' : ''), disabled: !canEdit && current !== id ? true : null, 'aria-pressed': current === id ? 'true' : 'false',
         onclick: canEdit ? sound(() => onPick(id)) : null
       }, id === 'random' ? h('div', { class: 'random' }, '?') : stageThumb(id), h('span', {}, id === 'random' ? 'Shuffle' : NR.STAGES[id].name))));

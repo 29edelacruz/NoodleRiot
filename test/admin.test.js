@@ -338,6 +338,10 @@ test('the owner runs anyone’s lobby, joins any lobby, and manages the server',
     await owner.until('entered');
     assert.equal(srv.hall.clients.get(me).lobby, lobby, 'in, although removed from it');
     assert.ok(!lobby.slots.some((s) => s && s.id === me), 'watching: both slots are taken');
+    host.send({ t: 'setup', stage: 'testlab' }); await wait(150);
+    assert.equal(lobby.stage, 'random', 'an ordinary host cannot pick the owner-only Test Lab');
+    owner.send({ t: 'setup', stage: 'testlab' }); await wait(150);
+    assert.equal(lobby.stage, 'testlab', 'the owner can');
     owner.send({ t: 'setup', stage: 'yard', rules: { mode: 'lives', target: 5 } }); await wait(150);
     assert.equal(lobby.stage, 'yard', 'the owner changes the stage without being host');
     assert.equal(lobby.rules.target, 5);

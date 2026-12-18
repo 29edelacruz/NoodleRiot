@@ -20,7 +20,8 @@
     metro:   { sky: ['#e9dfc8', '#dccfb2', '#cdbd9b'], far: '#a9c2b4', mid: '#7fa093', block: '#39424e', edge: '#f2c230', plank: '#f2f0e8', plank2: '#8d98a3' },
     springs: { sky: ['#f7d6c4', '#f0b7ae', '#dd959f'], far: '#b0708c', mid: '#7d4d73', block: '#4a3350', edge: '#9fd8b4', plank: '#f3e3c3', plank2: '#b58f63' },
     gale:    { sky: ['#4f9fd8', '#7bbce6', '#a9d8ef'], far: '#d8eef7', mid: '#f4fbfd', block: '#8a4b2c', edge: '#f4cf7a', plank: '#f0b65e', plank2: '#a9642d' },
-    clock:   { sky: ['#22403c', '#2d514a', '#3a6458'], far: '#4c7a67', mid: '#1b332f', block: '#33221c', edge: '#e2b04a', plank: '#e2b04a', plank2: '#8f6423' }
+    clock:   { sky: ['#22403c', '#2d514a', '#3a6458'], far: '#4c7a67', mid: '#1b332f', block: '#33221c', edge: '#e2b04a', plank: '#e2b04a', plank2: '#8f6423' },
+    testlab: { sky: ['#e8ecef', '#dde3e8', '#d1d9e0'], far: '#b9c4ce', mid: '#9aa8b5', block: '#3a4652', edge: '#5fd3c4', plank: '#cfd8df', plank2: '#7d8b97' }
   };
 
   const poly = (g, pts) => { g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.closePath(); };
@@ -209,6 +210,14 @@
       for (let i = 0; i < 12; i++) { g.save(); g.translate(800, 455); g.rotate((i / 12) * TAU); rect(g, p.mid, -6, -262, 12, i % 3 ? 22 : 42); g.restore(); }
       for (const x of [-420, 40, 1540, 2000]) rect(g, p.mid, x, -700, 34, 2000);
       rect(g, p.mid, X0, 880, W, 900);
+    },
+    testlab(g, p, r, X0, W) { // the owner's test map: a plain measuring grid
+      g.strokeStyle = p.far; g.lineWidth = 2;
+      g.beginPath();
+      for (let x = Math.floor(X0 / 100) * 100; x < X0 + W; x += 100) { g.moveTo(x, -700); g.lineTo(x, 1600); }
+      for (let y = -700; y < 1600; y += 100) { g.moveTo(X0, y); g.lineTo(X0 + W, y); }
+      g.stroke();
+      rect(g, p.mid, X0, 860, W, 900);
     }
   };
 

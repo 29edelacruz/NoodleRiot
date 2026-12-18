@@ -80,7 +80,7 @@ async function setup(o = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nr-accounts-'));
   const srv = await startServer(0, {
     accounts: path.join(dir, 'accounts.json'), holdMs: o.holdMs,
-    formbar: { clientUrl: fb.url, apiUrl: fb.url, ownerId: o.ownerId === undefined ? OWNER : o.ownerId, coinsPerDigipog: 10, packs: [5, 10, 50] }
+    formbar: { clientUrl: fb.url, apiUrl: fb.url, ownerId: o.ownerId === undefined ? OWNER : o.ownerId, coinsPerDigipog: 10, packs: [5, 10, 50], entryFee: o.entryFee || 0, entryHours: o.entryHours || 0, freePlayers: o.freePlayers || [] }
   });
   const base = `http://127.0.0.1:${srv.port}`;
   return { fb, srv, base, dir, url: `ws://127.0.0.1:${srv.port}/play`, close: () => { srv.close(); fb.close(); } };
@@ -122,6 +122,97 @@ test('formbar.json is checked, and anything wrong falls back to the defaults', (
   assert.deepEqual(c.packs, [10, 50]);
   assert.equal(formbar.cleanConfig({ ownerId: null }).ownerId, null);
   assert.equal(formbar.cleanConfig({ apiUrl: 'javascript:alert(1)' }).apiUrl, formbar.DEFAULTS.apiUrl);
+  assert.equal(c.entryFee, 10, 'playing costs 10 digipogs unless set');
+  assert.equal(c.entryHours, 0, 'paid once, for good, unless set');
+  assert.equal(formbar.cleanConfig({ entryFee: 0 }).entryFee, 0, '0 makes it free');
+  assert.equal(formbar.cleanConfig({ entryFee: -5, entryHours: 'x' }).entryFee, 10);
+  assert.deepEqual(formbar.cleanConfig({ freePlayers: [142, '100', 'x', -1, 142] }).freePlayers, [142, 100], 'free players: ids only, once each');
+  assert.deepEqual(formbar.cleanConfig({}).freePlayers, []);
+});
+
+// ------------------------------------------------------------- pay to play
+
+test('pay to play: the game, its scripts and online play only after paying 10 digipogs', { timeout: 20000 }, async () => {
+  const t = await setup({ entryFee: 10, freePlayers: [12] });
+  // Through a tunnel, so the server sees someone else, not its own PC.
+  const away = (cookie) => ({ 'x-forwarded-for': '10.0.0.5', ...(cookie ? { cookie } : {}) });
+  const get = (p, cookie) => fetch(t.base + p, { headers: away(cookie), redirect: 'manual' });
+  const pay = (cookie, pin) => fetch(`${t.base}/api/pay-entry`, { method: 'POST', headers: { ...away(cookie), 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }) }).then((r) => r.json());
+  const page = async (p, cookie) => (await get(p, cookie)).text();
+  try {
+    // Not logged in: the pay page in place of the game, and no game scripts.
+    assert.match(await page('/'), /pay to play/);
+    assert.match(await page('/index.html'), /pay to play/);
+    assert.equal((await get('/shared/sim.js')).status, 402);
+    assert.equal((await get('/client/main.js')).status, 402);
+    assert.equal((await get('/style.css')).status, 200, 'the pay page still has its looks');
+    assert.equal((await get('/pay.js')).status, 200);
+    const d0 = await fetch(`${t.base}/api/me`, { headers: away() }).then((r) => r.json());
+    assert.deepEqual([d0.entry.fee, d0.entry.paid, d0.entry.ready], [10, false, true]);
+
+    // The server's own PC plays free.
+    assert.doesNotMatch(await fetch(`${t.base}/`).then((r) => r.text()), /pay to play/);
+    assert.equal((await fetch(`${t.base}/shared/sim.js`)).status, 200);
+
+    // Logged in but not paid: back to the pay page, still no game, and no online play.
+    const r = await fetch(`${t.base}/login?token=${token('ann')}`, { redirect: 'manual', headers: away() });
+    assert.equal(r.headers.get('location'), '/', 'not paid yet: to the pay page, not the shop');
+    const ann = r.headers.get('set-cookie').split(';')[0];
+    assert.match(await page('/', ann), /pay to play/);
+    assert.equal((await get('/shared/sim.js', ann)).status, 402);
+    const ws = new WebSocket(t.url, { headers: away(ann) }), said = [];
+    ws.on('message', (raw) => said.push(JSON.parse(raw)));
+    await new Promise((res) => ws.on('close', res));
+    assert.equal(said[0].t, 'error');
+    assert.match(said[0].msg, /costs 10 digipogs/);
+
+    // A wrong PIN takes nothing; the right one takes 10 and lets them in.
+    assert.equal((await pay(ann, '9999')).ok, false);
+    assert.equal(t.fb.users.ann.digipogs, 500);
+    const ok = await pay(ann, '1234');
+    assert.equal(ok.ok, true, ok.msg);
+    assert.equal(ok.entry.paid, true);
+    assert.equal(t.fb.users.ann.digipogs, 490);
+    assert.equal(t.fb.exchanges.at(-1).reason, 'Noodle Riot: entry');
+    assert.doesNotMatch(await page('/', ann), /pay to play/);
+    assert.equal((await get('/shared/sim.js', ann)).status, 200);
+    const c = client(t.url, { name: 'Ann' }, ann);
+    await c.until('welcome');
+    c.ws.close();
+
+    // Paying again is not charged twice.
+    assert.match((await pay(ann, '1234')).msg, /already paid/);
+    assert.equal(t.fb.users.ann.digipogs, 490);
+
+    // Bob (Formbar user 12) is on the free list: in without paying a thing.
+    const bob = await logIn(t.base, 'bob');
+    assert.doesNotMatch(await page('/', bob), /pay to play/);
+    assert.equal((await get('/shared/sim.js', bob)).status, 200);
+    const free = client(t.url, { name: 'Bob' }, bob);
+    await free.until('welcome');
+    free.ws.close();
+    assert.equal((await pay(bob, '5678')).ok, true);
+    assert.equal(t.fb.users.bob.digipogs, 3, 'never charged');
+
+    // It is remembered after a restart.
+    t.srv.accounts.flush();
+    const again = new (require('../accounts.js').Accounts)({ file: path.join(t.dir, 'accounts.json'), config: { ownerId: OWNER, entryFee: 10 } });
+    assert.equal(again.paidUntil(11), Infinity);
+    assert.equal(again.paidUntil(12), 0, 'Bob was free only while on the list, and never paid');
+  } finally { t.close(); }
+});
+
+test('pay to play: a time-limited entry runs out, and no owner set means nobody else can pay', async () => {
+  const { Accounts } = require('../accounts.js');
+  const a = new Accounts({ config: { ownerId: OWNER, entryFee: 10, entryHours: 2 } });
+  a.user(5).entries.push({ at: Date.now() - 3 * 36e5, digipogs: 10, exchange: '1' });
+  assert.ok(a.paidUntil(5) < Date.now(), 'paid 3 hours ago, for 2 hours: run out');
+  a.user(5).entries.push({ at: Date.now(), digipogs: 10, exchange: '2' });
+  assert.ok(a.paidUntil(5) > Date.now());
+  const none = new Accounts({ config: { ownerId: null, entryFee: 10 } });
+  assert.equal(none.entry(null).ready, false);
+  assert.match(none.entry(null).why, /ownerId|Formbar user id/);
+  assert.equal(new Accounts({ config: { entryFee: 0 } }).mayPlay({ headers: {} }), true, 'free: everyone plays');
 });
 
 test('coins for a match: only against other people, and capped', () => {

@@ -20,7 +20,10 @@ const DEFAULTS = {
   apiUrl: 'https://formbarapi.yorktechapps.com',    // Formbar's API
   ownerId: null,                                    // the Formbar user who is paid; no buying until it is set
   coinsPerDigipog: 10,
-  packs: [10, 25, 50, 100]                          // digipogs per purchase on offer
+  packs: [10, 25, 50, 100],                         // digipogs per purchase on offer
+  entryFee: 10,                                     // digipogs to get in and play; 0 = free
+  entryHours: 0,                                    // how long one entry lasts; 0 = for good
+  freePlayers: []                                   // Formbar user ids who play without paying
 };
 
 /** formbar.json, checked, with defaults for anything missing or wrong. */
@@ -33,12 +36,17 @@ function loadConfig(file) {
 function cleanConfig(c = {}) {
   const url = (u, d) => (typeof u === 'string' && /^https?:\/\/\S+$/.test(u.trim()) ? u.trim().replace(/\/+$/, '') : d);
   const id = Number(c.ownerId), rate = Number(c.coinsPerDigipog);
+  const fee = c.entryFee === undefined ? DEFAULTS.entryFee : Number(c.entryFee);
+  const hours = c.entryHours === undefined ? DEFAULTS.entryHours : Number(c.entryHours);
   const packs = (Array.isArray(c.packs) ? c.packs : DEFAULTS.packs).map(Number).filter((n) => Number.isInteger(n) && n > 0 && n <= 100000);
   return {
     clientUrl: url(c.clientUrl, DEFAULTS.clientUrl), apiUrl: url(c.apiUrl, DEFAULTS.apiUrl),
     ownerId: Number.isInteger(id) && id > 0 ? id : null,
     coinsPerDigipog: Number.isFinite(rate) && rate > 0 && rate <= 10000 ? rate : DEFAULTS.coinsPerDigipog,
-    packs: [...new Set(packs)].sort((a, b) => a - b).slice(0, 8)
+    packs: [...new Set(packs)].sort((a, b) => a - b).slice(0, 8),
+    entryFee: Number.isInteger(fee) && fee >= 0 && fee <= 100000 ? fee : DEFAULTS.entryFee,
+    entryHours: Number.isFinite(hours) && hours >= 0 && hours <= 24 * 365 ? hours : DEFAULTS.entryHours,
+    freePlayers: [...new Set((Array.isArray(c.freePlayers) ? c.freePlayers : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))]
   };
 }
 

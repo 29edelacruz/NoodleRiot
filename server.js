@@ -25,8 +25,11 @@
  * within a week earns a 24-hour ban. The owner can rename anyone, to a name of their
  * choosing, with or without that warning; a rename alone never bans. Bans and those warnings are kept in bans.json.
  *
- * Logging in with Formbar is optional (accounts.js): logged-in players keep coins,
- * earned in online matches against other people or bought with digipogs.
+ * Playing costs digipogs (entryFee in formbar.json, 10 to start with): until someone
+ * has logged in with Formbar and paid, this server gives them only the pay page
+ * (public/pay.html) in place of the game, and will not let them connect to play.
+ * The server's own PC always plays free. Logged-in players also keep coins, earned
+ * in online matches against other people or bought with digipogs (accounts.js).
  *
  * Someone who leaves a lobby, or loses their connection, keeps their place for
  * HOLD_SECONDS: their fighter waits for them, and connecting again (or joining the
@@ -92,11 +95,21 @@ function lanAddresses() {
 
 // ------------------------------------------------------------------- web page
 
+// What someone who has not paid to play may still load: the pay page and its looks.
+const UNPAID_OK = /^\/(pay\.html|pay\.js|style\.css|fonts\/[\w.-]+)$/;
+
+/** Whether this request may have the game: from the server's own PC, or a paid-up login. */
+const mayPlay = (req, accounts) => origin(req).here || !accounts || accounts.mayPlay(req);
+
 function serveFile(req, res, port, accounts) {
-  if (accounts && accounts.route(req, res)) return; // /login, /logout, /api/me, buying
+  if (accounts && accounts.route(req, res)) return; // /login, /logout, /api/me, paying
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405).end(); return; }
   let url;
   try { url = decodeURIComponent(req.url.split('?')[0]); } catch (e) { res.writeHead(400).end(); return; }
+  if (url !== '/api/info' && !UNPAID_OK.test(url) && !mayPlay(req, accounts)) {
+    if (url === '/' || url === '/index.html') url = '/pay.html'; // the pay page in place of the game
+    else { res.writeHead(402, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }).end('Pay to play: open this server\'s address in your browser.'); return; }
+  }
   if (url === '/api/info') {
     // Only the host's own browser is told the LAN addresses to share.
     const host = origin(req).here;
@@ -108,7 +121,8 @@ function serveFile(req, res, port, accounts) {
   if (!file.startsWith(ROOT + path.sep) || !TYPES[path.extname(file)]) { res.writeHead(404).end('Not found'); return; }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404).end('Not found'); return; }
-    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)], 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+    // The page at / depends on whether this browser has paid, so never keep it.
+    res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)], 'Cache-Control': path.extname(file) === '.html' ? 'no-store' : 'no-cache', 'X-Content-Type-Options': 'nosniff', Vary: 'Cookie' });
     res.end(data);
   });
 }
@@ -592,7 +606,7 @@ class Lobby {
     if (this.match) return;
     if (d.t === 'setup') {
       if (d.rules) this.rules = NR.cleanRules(d.rules);
-      if (d.stage === 'random' || NR.STAGE_IDS.includes(d.stage)) this.stage = d.stage;
+      if (d.stage === 'random' || (NR.STAGE_IDS.includes(d.stage) && (!NR.STAGES[d.stage].owner || c.admin))) this.stage = d.stage; // owner-only stages: the owner's pick
       if (d.size !== undefined) {
         this.slots = NR.resizeSlots(this.slots, d.size);
         for (const o of this.clients.values()) if (this.slots.includes(null)) this.seat(o); // room for spectators
@@ -746,7 +760,16 @@ function startServer(port, o = {}) {
   const hall = new Hall({ ...o, accounts });
   const server = http.createServer((req, res) => serveFile(req, res, server.address().port, accounts));
   const wss = new WebSocketServer({ server, path: '/play', maxPayload: 2048, perMessageDeflate: false });
-  wss.on('connection', (ws, req) => { req.socket.setNoDelay(true); hall.connect(ws, origin(req), accounts.accountOf(req)); });
+  wss.on('connection', (ws, req) => {
+    req.socket.setNoDelay(true);
+    if (!mayPlay(req, accounts)) { // not paid: say why, and nothing else
+      const e = accounts.entry(null);
+      ws.send(JSON.stringify({ t: 'error', msg: `Playing on this server costs ${e.fee} digipogs. Open the server's address in your browser, log in with Formbar and pay to play.` }));
+      ws.close();
+      return;
+    }
+    hall.connect(ws, origin(req), accounts.accountOf(req));
+  });
   wss.on('error', () => {}); // reported by the http server below
 
   // Timers are imprecise, so count elapsed time and run however many ticks are due.
@@ -773,8 +796,11 @@ function startServer(port, o = {}) {
 if (require.main === module) {
   const port = Number(process.argv[2] || process.env.PORT || 3000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) { console.error('Usage: node server.js [port]'); process.exit(1); }
-  const fb = formbar.loadConfig(path.join(__dirname, 'formbar.json'));
-  startServer(port, { bans: path.join(__dirname, 'bans.json'), accounts: path.join(__dirname, 'accounts.json'), formbar: fb }).then(() => {
+  // Settings and saved files sit next to server.js; the obfuscated copy in dist/ (build.js)
+  // uses the project's own, one folder up, so coins and bans carry over.
+  const home = fs.existsSync(path.join(__dirname, '.obfuscated')) ? path.dirname(__dirname) : __dirname;
+  const fb = formbar.loadConfig(path.join(home, 'formbar.json'));
+  startServer(port, { bans: path.join(home, 'bans.json'), accounts: path.join(home, 'accounts.json'), formbar: fb }).then(() => {
     const ips = lanAddresses();
     console.log(`
   NOODLE RIOT server is running. Anyone who connects can open a lobby.
@@ -786,7 +812,8 @@ if (require.main === module) {
 
   Leave this window open while you play. Ctrl+C stops the server.
   ${NR.OWNER_HASH ? 'The owner of the game (whoever has its owner key) is admin here.' : 'No owner key yet: run  node admin-setup.js  to make yours.'}
-  Formbar: players log in at ${fb.clientUrl}. ${fb.ownerId ? `Digipogs for coins go to Formbar user ${fb.ownerId}.` : 'Buying coins is off until ownerId is set in formbar.json.'}
+  Formbar: players log in at ${fb.clientUrl}. ${fb.ownerId ? `Digipogs go to Formbar user ${fb.ownerId}.` : 'Paying is off until ownerId is set in formbar.json.'}
+  Entry: ${fb.entryFee ? `${fb.entryFee} digipogs to play${fb.entryHours ? `, every ${fb.entryHours} hours` : ', once'}.${fb.ownerId ? '' : ' Until ownerId is set, only this PC can play.'}` : 'free (entryFee is 0).'} This PC always plays free.
 `);
   }).catch((e) => {
     console.error(e.code === 'EADDRINUSE' ? `\n  Port ${port} is already in use. Is the host already running?\n  Otherwise pick another port: node server.js ${port + 1}\n` : e);
